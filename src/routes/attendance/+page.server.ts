@@ -89,14 +89,18 @@ export const load: PageServerLoad = async ({ url, locals }) => {
 			name: c.name
 		}));
 
-		let selectedCourseId = courseId;
-		if (selectedCourseId && !isOid(selectedCourseId)) selectedCourseId = '';
-		if (selectedCourseId) {
-			const exists = await Course.exists({ _id: selectedCourseId, academyId });
-			if (!exists) selectedCourseId = '';
+		// The scoped course list is the authority for attendance reads, not academy membership alone.
+		const selectedCourseId = courseId ? courseId.toLowerCase() : (courses[0]?.id ?? '');
+		if (courseId && !courses.some((c) => c.id === selectedCourseId)) {
+			return {
+				courses,
+				selectedCourseId: '',
+				sessionDate,
+				rows: [],
+				auditTrail: [],
+				dbError: '접근 권한이 없습니다.'
+			};
 		}
-
-		if (!selectedCourseId && courses.length > 0) selectedCourseId = courses[0].id;
 
 		const rows: {
 			enrollmentId: string;
