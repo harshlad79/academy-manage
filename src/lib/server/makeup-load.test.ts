@@ -78,6 +78,12 @@ function requestFor(userId: string, courseId = '') {
 	return { url, locals } as Parameters<typeof load>[0];
 }
 
+async function readMakeup(userId: string, courseId = '') {
+	const result = await load(requestFor(userId, courseId));
+	if (!result) throw new Error('Makeup load returned no data');
+	return result;
+}
+
 function ids(rows: { id: string }[]) {
 	return rows.map((row) => row.id).sort();
 }
@@ -91,7 +97,7 @@ const allMakeups = [...ownMakeups, 'makeup-other', 'makeup-unassigned'].sort();
 
 describe('SQLite makeup read scope (PRD §6.1, §6.5, §8)', () => {
 	it('omitted course filter returns only all assigned-course rows and options', async () => {
-		const result = await load(requestFor('teacher-demo'));
+		const result = await readMakeup('teacher-demo');
 		expect(result.dbError).toBeNull();
 		expect(ids(result.rows)).toEqual(ownMakeups);
 		expect(ids(result.courses)).toEqual(ownCourses);
@@ -99,7 +105,7 @@ describe('SQLite makeup read scope (PRD §6.1, §6.5, §8)', () => {
 	});
 
 	it('explicit assigned course filters rows and enrollment options; course options stay assigned', async () => {
-		const result = await load(requestFor('teacher-demo', 'course-own-two'));
+		const result = await readMakeup('teacher-demo', 'course-own-two');
 		expect(result.dbError).toBeNull();
 		expect(result.courseFilterId).toBe('course-own-two');
 		expect(ids(result.rows)).toEqual(['makeup-own-two']);
@@ -108,7 +114,7 @@ describe('SQLite makeup read scope (PRD §6.1, §6.5, §8)', () => {
 	});
 
 	it('explicit out-of-scope course remains denied', async () => {
-		const result = await load(requestFor('teacher-demo', 'course-other'));
+		const result = await readMakeup('teacher-demo', 'course-other');
 		expect(result).toMatchObject({
 			rows: [],
 			courses: [],
@@ -120,9 +126,9 @@ describe('SQLite makeup read scope (PRD §6.1, §6.5, §8)', () => {
 	it.each(['teacher-unlinked', 'teacher-empty'])(
 		'%s has no rows, course options or enrollment options',
 		async (userId) => {
-			const result = await load(requestFor(userId));
+			const result = await readMakeup(userId);
 			expect(result).toMatchObject({ rows: [], courses: [], enrollmentOptions: [] });
-			const denied = await load(requestFor(userId, 'course-1'));
+			const denied = await readMakeup(userId, 'course-1');
 			expect(denied).toMatchObject({
 				rows: [],
 				courses: [],
@@ -135,12 +141,12 @@ describe('SQLite makeup read scope (PRD §6.1, §6.5, §8)', () => {
 	it.each(['testuser', 'office-test', 'superadmin'])(
 		'%s retains full academy visibility and explicit-course filtering',
 		async (userId) => {
-			const result = await load(requestFor(userId));
+			const result = await readMakeup(userId);
 			expect(result.dbError).toBeNull();
 			expect(ids(result.rows)).toEqual(allMakeups);
 			expect(ids(result.courses)).toEqual(allCourses);
 			expect(ids(result.enrollmentOptions)).toEqual(allEnrollments);
-			const filtered = await load(requestFor(userId, 'course-other'));
+			const filtered = await readMakeup(userId, 'course-other');
 			expect(filtered.dbError).toBeNull();
 			expect(ids(filtered.rows)).toEqual(['makeup-other']);
 			expect(ids(filtered.courses)).toEqual(allCourses);
