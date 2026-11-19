@@ -37,28 +37,6 @@ function validOptionalTime(s: string): boolean {
 	return h >= 0 && h <= 23 && min >= 0 && min <= 59;
 }
 
-/** 강사: 담당 코스 수강 id 목록. elevated: null(필터 없음). 강사+미연결: [] */
-async function enrollmentIdsForMakeupScope(
-	membership: ReturnType<typeof ensureStaffAcademyMember>,
-	academyId: Types.ObjectId
-): Promise<Types.ObjectId[] | null> {
-	if (isElevatedStaffRole(membership.role)) return null;
-	if (membership.role !== 'teacher') return [];
-	if (!membership.linkedTeacherId) return [];
-	const courses = await Course.find({
-		academyId,
-		teacherId: new Types.ObjectId(membership.linkedTeacherId)
-	})
-		.select('_id')
-		.lean();
-	const cids = courses.map((c) => c._id);
-	if (cids.length === 0) return [];
-	const ens = await Enrollment.find({ academyId, courseId: { $in: cids } })
-		.select('_id')
-		.lean();
-	return ens.map((e) => e._id);
-}
-
 export const load: PageServerLoad = async ({ url, locals }) => {
 	const membership = ensureStaffAcademyMember(locals);
 	const courseFilterParam = url.searchParams.get('courseId')?.trim() ?? '';
@@ -68,37 +46,52 @@ export const load: PageServerLoad = async ({ url, locals }) => {
 
 	try {
 		const { academyId } = await withAcademyScope();
-		const scopeIds = await enrollmentIdsForMakeupScope(membership, academyId);
-
-		const courseRows = await Course.find({ academyId }).sort({ name: 1 }).lean();
+		const elevated = isElevatedStaffRole(membership.role);
+		// Use the same academy/teacher course scope for options and all student data.
+		const courseRows = elevated
+			? await Course.find({ academyId }).sort({ name: 1 }).lean()
+			: membership.linkedTeacherId && isOid(membership.linkedTeacherId)
+				? await Course.find({
+						academyId,
+						teacherId: new Types.ObjectId(membership.linkedTeacherId)
+					})
+						.sort({ name: 1 })
+						.lean()
+				: [];
 		const courses = courseRows.map((c) => ({ id: c._id.toString(), name: c.name }));
+		const selected = isOid(courseFilterParam)
+			? courseRows.find((c) => c._id.toString() === courseFilterParam.toLowerCase())
+			: undefined;
 
-		type ScopeMode = 'all' | 'none' | Types.ObjectId[];
-		const mode: ScopeMode = scopeIds === null ? 'all' : scopeIds.length === 0 ? 'none' : scopeIds;
-
-		let listFilter: Record<string, unknown>;
-		if (courseFilterParam && isOid(courseFilterParam)) {
-			const inCourse = await Enrollment.find({ academyId, courseId: courseFilterParam })
-				.select('_id')
-				.lean();
-			let ids = inCourse.map((e) => e._id);
-			if (mode === 'none') {
-				ids = [];
-			} else if (mode !== 'all') {
-				const set = new Set(mode.map((x) => x.toString()));
-				ids = ids.filter((x) => set.has(x.toString()));
-			}
-			listFilter =
-				ids.length > 0
-					? { academyId, enrollmentId: { $in: ids } }
-					: { academyId, _id: { $in: [] } };
-		} else if (mode === 'none') {
-			listFilter = { academyId, _id: { $in: [] } };
-		} else if (mode === 'all') {
-			listFilter = { academyId };
-		} else {
-			listFilter = { academyId, enrollmentId: { $in: mode } };
+		// A teacher's explicit unknown/unauthorized course is denied, as in SQLite.
+		// A valid foreign/unknown course ID is also denied for elevated staff.
+		// Preserve the existing elevated malformed-filter fallback.
+		if (courseFilterParam && !selected && (!elevated || isOid(courseFilterParam))) {
+			return {
+				rows: [],
+				courses: [],
+				courseFilterId: courseFilterParam,
+				enrollmentOptions: [],
+				dbError: '접근 권한이 없습니다.'
+			};
 		}
+
+		const courseIds = selected ? [selected._id] : courseRows.map((c) => c._id);
+		const empty = {
+			rows: [],
+			courses,
+			courseFilterId: courseFilterParam,
+			enrollmentOptions: [],
+			dbError: null
+		};
+		if (courseIds.length === 0) return empty;
+		const enrollmentIds = (
+			await Enrollment.find({ academyId, courseId: { $in: courseIds } })
+				.select('_id')
+				.lean()
+		).map((e) => e._id);
+		if (enrollmentIds.length === 0) return empty;
+		const listFilter = { academyId, enrollmentId: { $in: enrollmentIds } };
 
 		const makeupRows = await MakeupSession.find(listFilter)
 			.sort({ sessionDate: -1, sessionTime: -1, createdAt: -1 })
@@ -133,27 +126,19 @@ export const load: PageServerLoad = async ({ url, locals }) => {
 			};
 		});
 
-		let enrollmentOptions: { id: string; label: string }[] = [];
-		if (mode === 'none') {
-			enrollmentOptions = [];
-		} else {
-			const optFilter: Record<string, unknown> =
-				mode === 'all' ? { academyId } : { academyId, _id: { $in: mode } };
-			const enrs = await Enrollment.find(optFilter)
-				.populate('studentId')
-				.populate('courseId')
-				.sort({ createdAt: -1 })
-				.limit(500)
-				.lean();
-
-			enrollmentOptions = enrs.map((row) => {
-				const st = isPopulatedIdName(row.studentId) ? row.studentId : null;
-				const co = isPopulatedIdName(row.courseId) ? row.courseId : null;
-				const label =
-					st && co ? `${st.name} · ${co.name}` : (st?.name ?? co?.name ?? row._id.toString());
-				return { id: row._id.toString(), label };
-			});
-		}
+		const enrs = await Enrollment.find({ academyId, _id: { $in: enrollmentIds } })
+			.populate('studentId')
+			.populate('courseId')
+			.sort({ createdAt: -1 })
+			.limit(500)
+			.lean();
+		const enrollmentOptions = enrs.map((row) => {
+			const st = isPopulatedIdName(row.studentId) ? row.studentId : null;
+			const co = isPopulatedIdName(row.courseId) ? row.courseId : null;
+			const label =
+				st && co ? `${st.name} · ${co.name}` : (st?.name ?? co?.name ?? row._id.toString());
+			return { id: row._id.toString(), label };
+		});
 
 		return {
 			rows,
