@@ -58,6 +58,22 @@ describe('suggestDepositMatches', () => {
 		expect(r).toEqual([]);
 	});
 
+	it('동명이인 또는 동일 학생의 복수 청구는 high 제안하지 않는다', () => {
+		const r = suggestDepositMatches(
+			[deposit({ memo: '김철수' })],
+			[line(), line({ id: 'line-2', enrollmentId: 'enr-2' })]
+		);
+		expect(r).toEqual([]);
+	});
+
+	it('입금 표시에 복수 후보 학생명이 포함되면 제안하지 않는다', () => {
+		const r = suggestDepositMatches(
+			[deposit({ memo: '김철수 박영희' })],
+			[line(), line({ id: 'line-2', studentName: '박영희' })]
+		);
+		expect(r).toEqual([]);
+	});
+
 	it('paid 청구는 후보에서 제외', () => {
 		const r = suggestDepositMatches(
 			[deposit()],

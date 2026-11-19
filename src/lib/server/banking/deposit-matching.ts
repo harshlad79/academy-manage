@@ -1,7 +1,8 @@
 /**
  * 미매칭 입금 ↔ 미납 청구 자동 매칭 제안 (PRD §7.3, `billingAutoImport` 플래그).
  * 순수 함수 — 입금 금액과 동일한 미납 청구 중 입금 표시(memo)에 학생명이 나타나면
- * 'high', 후보가 하나뿐이면 'medium' 신뢰도로 제안한다. 확정은 수동(관리자·행정)이다.
+ * 이름이 일치하는 후보가 유일하면 'high', 금액 후보가 하나뿐이면 'medium'으로 제안한다.
+ * 이름 일치 후보도 여러 개라면 자동 제안하지 않는다. 확정은 수동(관리자·행정)이다.
  */
 
 export type DepositForMatching = {
@@ -49,13 +50,13 @@ export function suggestDepositMatches(
 
 		const memo = dep.memo?.trim() ?? '';
 		const named = memo
-			? candidates.find((l) => l.studentName !== '—' && memoNamesStudent(memo, l.studentName))
-			: undefined;
+			? candidates.filter((l) => l.studentName !== '—' && memoNamesStudent(memo, l.studentName))
+			: [];
 
-		if (named) {
+		if (named.length === 1) {
 			suggestions.push({
 				depositId: dep.id,
-				invoiceLineId: named.id,
+				invoiceLineId: named[0].id,
 				confidence: 'high',
 				candidateCount: candidates.length
 			});
