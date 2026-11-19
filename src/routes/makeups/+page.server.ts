@@ -18,8 +18,7 @@ import {
 	simulationCreateMakeup,
 	simulationDeleteMakeup,
 	simulationMakeupData,
-	simulationCanAccessEnrollment,
-	simulationCanAccessCourse
+	simulationCanAccessEnrollment
 } from '$lib/simulation/sqlite';
 
 function isOid(id: string) {
@@ -64,25 +63,7 @@ export const load: PageServerLoad = async ({ url, locals }) => {
 	const membership = ensureStaffAcademyMember(locals);
 	const courseFilterParam = url.searchParams.get('courseId')?.trim() ?? '';
 	if (isSqliteSimulationMode()) {
-		if (
-			!locals.user?.id ||
-			(membership.role === 'teacher' &&
-				courseFilterParam &&
-				!simulationCanAccessCourse(locals.user.id, courseFilterParam))
-		) {
-			return {
-				rows: [],
-				courses: [],
-				courseFilterId: courseFilterParam,
-				enrollmentOptions: [],
-				dbError: '접근 권한이 없습니다.'
-			};
-		}
-		const simulation = simulationMakeupData(courseFilterParam);
-		return {
-			...simulation,
-			dbError: null as string | null
-		};
+		return simulationMakeupData(courseFilterParam, locals.user?.id ?? '');
 	}
 
 	try {

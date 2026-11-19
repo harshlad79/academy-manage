@@ -674,23 +674,48 @@ export function simulationSaveAttendance(
 	return true;
 }
 
-export function simulationMakeupData(courseId = '') {
-	ensureSimulationSeed();
+export function simulationMakeupData(courseId: string, userId: string) {
+	const user = simulationUser(userId);
+	const denied = {
+		rows: [],
+		courses: [],
+		courseFilterId: courseId,
+		enrollmentOptions: [],
+		dbError: '접근 권한이 없습니다.'
+	};
+	if (!user || user.role === 'parent') return denied;
+
 	const db = getDatabase();
+	const teacherOnly = user.role === 'teacher' ? 1 : 0;
 	const courses = db
-		.prepare('SELECT id, name FROM courses WHERE academy_id = ? ORDER BY name')
-		.all('academy-demo') as Array<{ id: string; name: string }>;
+		.prepare(
+			'SELECT id, name FROM courses WHERE academy_id = ? AND (? = 0 OR teacher_id = ?) ORDER BY name'
+		)
+		.all(user.academyId, teacherOnly, user.linkedTeacherId) as Array<{ id: string; name: string }>;
 	const selected = courseId && courses.some((c) => c.id === courseId) ? courseId : '';
+	if (teacherOnly && courseId && !selected) return denied;
 	const enrollmentOptions = db
 		.prepare(
-			`SELECT e.id AS id, s.name || ' · ' || c.name AS label FROM enrollments e JOIN students s ON s.id = e.student_id JOIN courses c ON c.id = e.course_id WHERE e.academy_id = ? AND (? = '' OR e.course_id = ?) ORDER BY label`
+			`SELECT e.id AS id, s.name || ' · ' || c.name AS label
+			 FROM enrollments e JOIN students s ON s.id = e.student_id
+			 JOIN courses c ON c.id = e.course_id AND c.academy_id = e.academy_id
+			 WHERE e.academy_id = ? AND (? = 0 OR c.teacher_id = ?)
+			 AND (? = '' OR e.course_id = ?) ORDER BY label`
 		)
-		.all('academy-demo', selected, selected) as Array<{ id: string; label: string }>;
+		.all(user.academyId, teacherOnly, user.linkedTeacherId, selected, selected) as Array<{
+		id: string;
+		label: string;
+	}>;
 	const rows = db
 		.prepare(
-			`SELECT m.id, m.session_date AS sessionDate, m.session_time AS sessionTime, m.description, s.name AS studentName, c.name AS courseName FROM makeup_sessions m JOIN enrollments e ON e.id = m.enrollment_id JOIN students s ON s.id = e.student_id JOIN courses c ON c.id = e.course_id WHERE e.academy_id = ? AND (? = '' OR e.course_id = ?) ORDER BY m.session_date DESC`
+			`SELECT m.id, m.session_date AS sessionDate, m.session_time AS sessionTime, m.description, s.name AS studentName, c.name AS courseName
+			 FROM makeup_sessions m JOIN enrollments e ON e.id = m.enrollment_id
+			 JOIN students s ON s.id = e.student_id
+			 JOIN courses c ON c.id = e.course_id AND c.academy_id = e.academy_id
+			 WHERE e.academy_id = ? AND (? = 0 OR c.teacher_id = ?)
+			 AND (? = '' OR e.course_id = ?) ORDER BY m.session_date DESC`
 		)
-		.all('academy-demo', selected, selected) as Array<{
+		.all(user.academyId, teacherOnly, user.linkedTeacherId, selected, selected) as Array<{
 		id: string;
 		sessionDate: string;
 		sessionTime: string | null;
@@ -698,7 +723,13 @@ export function simulationMakeupData(courseId = '') {
 		studentName: string;
 		courseName: string;
 	}>;
-	return { rows, courses, courseFilterId: courseId, enrollmentOptions };
+	return {
+		rows,
+		courses,
+		courseFilterId: courseId,
+		enrollmentOptions,
+		dbError: null as string | null
+	};
 }
 
 export function simulationCreateMakeup(
