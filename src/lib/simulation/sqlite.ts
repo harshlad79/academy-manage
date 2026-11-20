@@ -752,9 +752,52 @@ export function simulationCreateMakeup(
 	return true;
 }
 
-export function simulationDeleteMakeup(id: string): boolean {
-	ensureSimulationSeed();
-	return getDatabase().prepare('DELETE FROM makeup_sessions WHERE id = ?').run(id).changes > 0;
+export function simulationDeleteMakeup(
+	id: string,
+	actorId: string
+): 'deleted' | 'forbidden' | 'not_found' {
+	const actor = actorId ? simulationUser(actorId) : null;
+	if (
+		!actor ||
+		(actor.role !== 'teacher' &&
+			actor.role !== 'super_admin' &&
+			actor.role !== 'academy_admin' &&
+			actor.role !== 'office')
+	)
+		return 'forbidden';
+
+	const db = getDatabase();
+	const row = db
+		.prepare(
+			'SELECT m.enrollment_id AS enrollmentId, e.academy_id AS academyId ' +
+				'FROM makeup_sessions m JOIN enrollments e ON e.id = m.enrollment_id WHERE m.id = ?'
+		)
+		.get(id) as { enrollmentId: string; academyId: string } | undefined;
+	// Match the Mongo academy-scoped lookup: foreign and missing IDs are indistinguishable.
+	if (!row || row.academyId !== actor.academyId) return 'not_found';
+	if (!simulationCanAccessEnrollment(actorId, row.enrollmentId)) return 'forbidden';
+
+	// Recheck scope in the DELETE itself: a concurrent membership, class or
+	// enrollment change must never turn an earlier authorization into a write.
+	const deleted = db
+		.prepare(
+			`DELETE FROM makeup_sessions
+			 WHERE id = ? AND enrollment_id = ?
+			 AND EXISTS (
+				 SELECT 1 FROM enrollments e
+				 JOIN courses c ON c.id = e.course_id AND c.academy_id = e.academy_id
+				 JOIN memberships m ON m.user_id = ? AND m.academy_id = e.academy_id
+				 JOIN users u ON u.id = m.user_id
+				 WHERE e.id = makeup_sessions.enrollment_id AND e.academy_id = ?
+				 AND (
+					 m.role IN ('super_admin', 'academy_admin', 'office')
+					 OR (m.role = 'teacher' AND m.linked_teacher_id IS NOT NULL
+					     AND c.teacher_id = m.linked_teacher_id)
+				 )
+			 )`
+		)
+		.run(id, row.enrollmentId, actorId, actor.academyId).changes;
+	return deleted > 0 ? 'deleted' : 'forbidden';
 }
 
 export function simulationLeads(statusFilter = '') {

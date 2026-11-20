@@ -241,7 +241,9 @@ export const actions: Actions = {
 		if (isSqliteSimulationMode()) {
 			const id = String((await request.formData()).get('id') ?? '');
 			if (!locals.user?.id) return fail(401, { error: '로그인이 필요합니다.' });
-			if (!simulationDeleteMakeup(id)) return fail(404, { error: '보강 일정을 찾지 못했습니다.' });
+			const result = simulationDeleteMakeup(id, locals.user.id);
+			if (result === 'forbidden') return fail(403, { error: '담당 수강만 처리할 수 있습니다.' });
+			if (result === 'not_found') return fail(404, { error: '보강 일정을 찾지 못했습니다.' });
 			return { success: true as const };
 		}
 		try {
