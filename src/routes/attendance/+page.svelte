@@ -114,7 +114,16 @@
 							<tbody class="divide-y divide-gray-100">
 								{#each data.rows as row (row.enrollmentId)}
 									<tr class="hover:bg-gray-50">
-										<td class="px-4 py-3 font-medium text-gray-900">{row.studentName}</td>
+										<td class="px-4 py-3 font-medium text-gray-900">
+											{row.studentName}
+											{#if 'teacherParentLinkSupported' in data && data.teacherParentLinkSupported}
+												<a
+													class="ml-2 text-xs font-medium text-indigo-600 hover:text-indigo-800"
+													href={resolve('/attendance/parent-links/[id]', { id: row.enrollmentId })}
+													>학부모 연결</a
+												>
+											{/if}
+										</td>
 										<td class="px-4 py-3">
 											<select
 												name="status_{row.enrollmentId}"

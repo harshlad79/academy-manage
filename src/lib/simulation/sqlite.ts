@@ -537,6 +537,104 @@ export function simulationMutateParentLink(
 	}
 }
 
+// A teacher may designate an existing parent only for a current, valid assigned enrollment.
+// Use the exact enrollment from the attendance roster, never a caller-supplied student ID.
+function teacherParentEnrollment(
+	db: DatabaseSync,
+	scope: SimulationAttendanceScope,
+	enrollmentId: string
+) {
+	const member = attendanceMember(scope);
+	if (!member || member.role !== 'teacher' || !member.linkedTeacherId) return null;
+	return (
+		(db
+			.prepare(
+				`
+ SELECT s.id AS studentId,s.name AS studentName,c.name AS courseName
+ FROM enrollments e
+ JOIN students s ON s.id=e.student_id AND s.academy_id=e.academy_id
+ JOIN courses c ON c.id=e.course_id AND c.academy_id=e.academy_id
+ JOIN teachers t ON t.id=c.teacher_id AND t.academy_id=e.academy_id
+ WHERE e.academy_id=? AND e.id=? AND t.id=?`
+			)
+			.get(member.academyId, enrollmentId, member.linkedTeacherId) as
+			| { studentId: string; studentName: string; courseName: string }
+			| undefined) ?? null
+	);
+}
+
+export function simulationTeacherParentLinkData(
+	scope: SimulationAttendanceScope,
+	enrollmentId: string
+) {
+	ensureSimulationSeed();
+	const db = getDatabase();
+	db.exec('BEGIN');
+	try {
+		const student = teacherParentEnrollment(db, scope, enrollmentId);
+		if (!student) return null;
+		const rows = db
+			.prepare(
+				`
+   SELECT m.user_id AS parentUserId, EXISTS (
+    SELECT 1 FROM parent_student_links l WHERE l.academy_id=m.academy_id
+    AND l.parent_user_id=m.user_id AND l.student_id=?
+   ) AS linked FROM memberships m JOIN users u ON u.id=m.user_id
+   WHERE m.academy_id=? AND m.role='parent' ORDER BY m.user_id
+  `
+			)
+			.all(student.studentId, scope.academyId) as Array<{ parentUserId: string; linked: number }>;
+		return {
+			studentName: student.studentName,
+			courseName: student.courseName,
+			linkedParents: rows.filter((r) => r.linked).map(({ parentUserId }) => ({ parentUserId })),
+			candidateParents: rows.filter((r) => !r.linked).map(({ parentUserId }) => ({ parentUserId }))
+		};
+	} finally {
+		db.exec('ROLLBACK');
+	}
+}
+
+export function simulationTeacherLinkParent(
+	scope: SimulationAttendanceScope,
+	enrollmentId: string,
+	parentUserId: string
+): 'ok' | 'denied' | 'duplicate' {
+	ensureSimulationSeed();
+	const db = getDatabase();
+	db.exec('BEGIN IMMEDIATE');
+	try {
+		const student = teacherParentEnrollment(db, scope, enrollmentId);
+		if (
+			!student ||
+			!db
+				.prepare(
+					`
+   SELECT 1 FROM memberships m JOIN users u ON u.id=m.user_id
+   WHERE m.academy_id=? AND m.user_id=? AND m.role='parent'
+  `
+				)
+				.get(scope.academyId, parentUserId)
+		) {
+			db.exec('ROLLBACK');
+			return 'denied';
+		}
+		const changed = db
+			.prepare(
+				`
+   INSERT INTO parent_student_links(academy_id,parent_user_id,student_id)
+   VALUES (?,?,?) ON CONFLICT(academy_id,parent_user_id,student_id) DO NOTHING
+  `
+			)
+			.run(scope.academyId, parentUserId, student.studentId);
+		db.exec('COMMIT');
+		return changed.changes ? 'ok' : 'duplicate';
+	} catch (e) {
+		db.exec('ROLLBACK');
+		throw e;
+	}
+}
+
 export function simulationUpdateStudent(
 	academyId: string,
 	id: string,

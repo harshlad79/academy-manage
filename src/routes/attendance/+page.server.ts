@@ -64,7 +64,7 @@ export const load: PageServerLoad = async ({ url, locals }) => {
 			error(400, '날짜가 올바르지 않습니다.');
 		const result = simulationAttendanceData(scope, courseId, sessionDate);
 		if (!result) error(403, '접근 권한이 없습니다.');
-		return { ...result, sessionDate };
+		return { ...result, sessionDate, teacherParentLinkSupported: scope.role === 'teacher' };
 	}
 
 	try {
