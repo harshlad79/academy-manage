@@ -1,10 +1,11 @@
-import { fail } from '@sveltejs/kit';
+import { error, fail } from '@sveltejs/kit';
 import { withAcademyScope } from '$lib/server/academy-scope';
 import { Course } from '$lib/server/models/course';
 import { Teacher } from '$lib/server/models/teacher';
 import { escapeRegex } from '$lib/server/mongo-util';
 import { ensureDirectoryAccess, failFromGate, gateDirectoryAction } from '$lib/server/rbac';
 import type { Actions, PageServerLoad } from './$types';
+import { sqliteDirectoryScope, validDirectoryFields } from '$lib/server/sqlite-student-scope';
 import { isSqliteSimulationMode } from '$lib/server/simulation-mode';
 import {
 	simulationCreateTeacher,
@@ -19,8 +20,10 @@ export const load: PageServerLoad = async ({ url, locals }) => {
 	ensureDirectoryAccess(locals);
 	const q = url.searchParams.get('q')?.trim() ?? '';
 	if (isSqliteSimulationMode()) {
+		const actor = sqliteDirectoryScope(locals);
+		if (!actor) error(403, '강사 관리 권한이 없습니다.');
 		return {
-			teachers: simulationTeachers(q),
+			teachers: simulationTeachers(actor.academyId, q),
 			q,
 			dbError: null as string | null
 		};
@@ -67,7 +70,11 @@ export const actions: Actions = {
 		const v = validateTeacher(String(data.get('name') ?? ''), String(data.get('subject') ?? ''));
 		if ('error' in v) return fail(400, { error: v.error });
 		if (isSqliteSimulationMode()) {
-			simulationCreateTeacher(v.name, v.subject);
+			const actor = sqliteDirectoryScope(locals);
+			if (!actor) return fail(403, { error: '강사 관리 권한이 없습니다.' });
+			if (!validDirectoryFields(data, ['name', 'subject']))
+				return fail(400, { error: '허용하지 않는 강사 등록 항목입니다.' });
+			simulationCreateTeacher(actor.academyId, v.name, v.subject);
 			return { success: true as const };
 		}
 		let academyId;
@@ -86,8 +93,14 @@ export const actions: Actions = {
 		const data = await request.formData();
 		const id = String(data.get('id') ?? '');
 		if (isSqliteSimulationMode()) {
-			if (simulationDeleteTeacher(id)) return { success: true as const };
-			return fail(400, { error: '담당 클래스가 있어 삭제할 수 없습니다.' });
+			const actor = sqliteDirectoryScope(locals);
+			if (!actor) return fail(403, { error: '강사 관리 권한이 없습니다.' });
+			if (!validDirectoryFields(data, ['id']) || !id || id.length > 256)
+				return fail(400, { error: '잘못된 강사 ID입니다.' });
+			const result = simulationDeleteTeacher(actor.academyId, id);
+			if (result === 'ok') return { success: true as const };
+			if (result === 'missing') return fail(404, { error: '해당 강사를 찾지 못했습니다.' });
+			return fail(400, { error: '담당 클래스 또는 계정 연결 기록이 있어 삭제할 수 없습니다.' });
 		}
 		let academyId;
 		try {

@@ -25,7 +25,10 @@ export const load: PageServerLoad = async ({ params, locals }) => {
 		if (!c) error(404, '클래스를 찾을 수 없습니다.');
 		return {
 			course: { id: c.id, name: c.name, teacherId: c.teacherId },
-			teachers: simulationTeachers().map((t) => ({ id: t.id, label: teacherLabel(t) }))
+			teachers: simulationTeachers('academy-demo').map((t) => ({
+				id: t.id,
+				label: teacherLabel(t)
+			}))
 		};
 	}
 	if (!params.id?.match(/^[a-f\d]{24}$/i)) error(404, '클래스를 찾을 수 없습니다.');

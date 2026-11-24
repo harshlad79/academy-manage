@@ -28,7 +28,7 @@ export const load: PageServerLoad = async ({ url, locals }) => {
 	if (isSqliteSimulationMode()) {
 		return {
 			courses: simulationCourses(q),
-			teachers: simulationTeachers().map((t) => ({
+			teachers: simulationTeachers('academy-demo').map((t) => ({
 				id: t.id,
 				label: t.subject ? `${t.name} (${t.subject})` : t.name
 			})),

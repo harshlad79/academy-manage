@@ -11,7 +11,8 @@
 <section>
 	<h1 class="text-2xl font-semibold text-gray-900">강사 관리</h1>
 	<p class="mt-1 text-sm text-gray-500">
-		학원 스코프 내 강사입니다. 담당 클래스가 있는 강사는 삭제할 수 없습니다.
+		활성 학원의 강사 프로필입니다. 로그인 계정 관리는 별도이며, 연결 기록이 있는 강사는 삭제가
+		제한됩니다.
 	</p>
 
 	{#if data.dbError}

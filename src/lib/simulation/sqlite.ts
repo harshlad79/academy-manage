@@ -419,7 +419,7 @@ export function simulationUpdateStudent(
 	);
 }
 
-export function simulationTeachers(query = '') {
+export function simulationTeachers(academyId: string, query = '') {
 	ensureSimulationSeed();
 	const db = getDatabase();
 	return (
@@ -428,46 +428,73 @@ export function simulationTeachers(query = '') {
 					.prepare(
 						'SELECT id, name, subject FROM teachers WHERE academy_id = ? AND name LIKE ? ORDER BY name'
 					)
-					.all('academy-demo', `%${query}%`)
+					.all(academyId, `%${query}%`)
 			: db
 					.prepare('SELECT id, name, subject FROM teachers WHERE academy_id = ? ORDER BY name')
-					.all('academy-demo')
+					.all(academyId)
 	) as Array<{ id: string; name: string; subject: string | null }>;
 }
 
-export function simulationCreateTeacher(name: string, subject?: string): void {
+export function simulationCreateTeacher(academyId: string, name: string, subject?: string): void {
 	ensureSimulationSeed();
 	getDatabase()
 		.prepare('INSERT INTO teachers (id, academy_id, name, subject) VALUES (?, ?, ?, ?)')
-		.run(`teacher-${randomUUID()}`, 'academy-demo', name, subject || null);
+		.run(`teacher-${randomUUID()}`, academyId, name, subject || null);
 }
 
-export function simulationDeleteTeacher(id: string): boolean {
+/** Profiles and login memberships are independent; never cascade or orphan either. */
+export function simulationDeleteTeacher(
+	academyId: string,
+	id: string
+): 'ok' | 'missing' | 'referenced' {
 	ensureSimulationSeed();
 	const db = getDatabase();
-	const tied = db
-		.prepare('SELECT COUNT(*) AS count FROM courses WHERE academy_id = ? AND teacher_id = ?')
-		.get('academy-demo', id) as { count: number };
-	if (tied.count > 0) return false;
-	return (
-		db.prepare('DELETE FROM teachers WHERE academy_id = ? AND id = ?').run('academy-demo', id)
-			.changes > 0
-	);
+	db.exec('BEGIN IMMEDIATE');
+	try {
+		if (!db.prepare('SELECT 1 FROM teachers WHERE academy_id=? AND id=?').get(academyId, id)) {
+			db.exec('COMMIT');
+			return 'missing';
+		}
+		// IDs are global; preserve even inconsistent historical references without revealing their scope.
+		if (
+			db
+				.prepare(
+					'SELECT 1 FROM courses WHERE teacher_id=? UNION ALL SELECT 1 FROM memberships WHERE linked_teacher_id=? LIMIT 1'
+				)
+				.get(id, id)
+		) {
+			db.exec('COMMIT');
+			return 'referenced';
+		}
+		const result = db
+			.prepare('DELETE FROM teachers WHERE academy_id=? AND id=?')
+			.run(academyId, id);
+		db.exec('COMMIT');
+		return result.changes > 0 ? 'ok' : 'missing';
+	} catch (e) {
+		db.exec('ROLLBACK');
+		throw e;
+	}
 }
 
-export function simulationTeacher(id: string) {
+export function simulationTeacher(academyId: string, id: string) {
 	ensureSimulationSeed();
 	return getDatabase()
 		.prepare('SELECT id, name, subject FROM teachers WHERE academy_id = ? AND id = ?')
-		.get('academy-demo', id) as { id: string; name: string; subject: string | null } | undefined;
+		.get(academyId, id) as { id: string; name: string; subject: string | null } | undefined;
 }
 
-export function simulationUpdateTeacher(id: string, name: string, subject?: string): boolean {
+export function simulationUpdateTeacher(
+	academyId: string,
+	id: string,
+	name: string,
+	subject?: string
+): boolean {
 	ensureSimulationSeed();
 	return (
 		getDatabase()
 			.prepare('UPDATE teachers SET name = ?, subject = ? WHERE academy_id = ? AND id = ?')
-			.run(name, subject || null, 'academy-demo', id).changes > 0
+			.run(name, subject || null, academyId, id).changes > 0
 	);
 }
 

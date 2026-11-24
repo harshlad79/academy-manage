@@ -3,6 +3,7 @@ import { withAcademyScope } from '$lib/server/academy-scope';
 import { Teacher } from '$lib/server/models/teacher';
 import { ensureDirectoryAccess, failFromGate, gateDirectoryAction } from '$lib/server/rbac';
 import type { Actions, PageServerLoad } from './$types';
+import { sqliteDirectoryScope, validDirectoryFields } from '$lib/server/sqlite-student-scope';
 import { isSqliteSimulationMode } from '$lib/server/simulation-mode';
 import { simulationTeacher, simulationUpdateTeacher } from '$lib/simulation/sqlite';
 
@@ -12,7 +13,9 @@ const MAX_SUBJECT = 80;
 export const load: PageServerLoad = async ({ params, locals }) => {
 	ensureDirectoryAccess(locals);
 	if (isSqliteSimulationMode()) {
-		const t = simulationTeacher(params.id ?? '');
+		const actor = sqliteDirectoryScope(locals);
+		if (!actor) error(403, '강사 관리 권한이 없습니다.');
+		const t = simulationTeacher(actor.academyId, params.id ?? '');
 		if (!t) error(404, '강사를 찾을 수 없습니다.');
 		return { teacher: { id: t.id, name: t.name, subject: t.subject ?? '' } };
 	}
@@ -52,7 +55,11 @@ export const actions: Actions = {
 		const v = validate(String(data.get('name') ?? ''), String(data.get('subject') ?? ''));
 		if ('error' in v) return fail(400, { error: v.error });
 		if (isSqliteSimulationMode()) {
-			if (!simulationUpdateTeacher(params.id ?? '', v.name, v.subject))
+			const actor = sqliteDirectoryScope(locals);
+			if (!actor) return fail(403, { error: '강사 관리 권한이 없습니다.' });
+			if (!validDirectoryFields(data, ['name', 'subject']))
+				return fail(400, { error: '허용하지 않는 강사 수정 항목입니다.' });
+			if (!simulationUpdateTeacher(actor.academyId, params.id ?? '', v.name, v.subject))
 				return fail(404, { error: '해당 강사를 찾지 못했습니다.' });
 			redirect(303, '/teachers');
 		}

@@ -1,6 +1,6 @@
 import { simulationMemberships } from '$lib/simulation/sqlite';
 
-export function sqliteStudentScope(locals: App.Locals) {
+export function sqliteDirectoryScope(locals: App.Locals) {
 	if (!locals.user?.id || !locals.simulationAcademyId) return null;
 	const member = simulationMemberships(locals.user.id).find(
 		(row) => row.academyId === locals.simulationAcademyId
@@ -9,9 +9,13 @@ export function sqliteStudentScope(locals: App.Locals) {
 	return member;
 }
 
-export function validStudentFields(data: FormData, allowed: readonly string[]): boolean {
+export function validDirectoryFields(data: FormData, allowed: readonly string[]): boolean {
 	return [...data.entries()].every(
 		([name, value]) =>
 			allowed.includes(name) && typeof value === 'string' && data.getAll(name).length === 1
 	);
 }
+
+// R12 callers retain their existing contract. Both directories use the same persisted guard.
+export const sqliteStudentScope = sqliteDirectoryScope;
+export const validStudentFields = validDirectoryFields;
