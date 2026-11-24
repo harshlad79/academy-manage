@@ -2021,6 +2021,87 @@ export function simulationAcademyMembersData(academyIdHex: string) {
 	};
 }
 
+const portalPaymentScope = `WITH linked AS (
+			SELECT s.id,s.name,s.grade,s.academy_id FROM parent_student_links l
+			JOIN students s ON s.id=l.student_id AND s.academy_id=l.academy_id
+			JOIN memberships m ON m.user_id=l.parent_user_id AND m.academy_id=l.academy_id AND m.role='parent'
+			JOIN users u ON u.id=m.user_id
+			WHERE l.academy_id=? AND l.parent_user_id=?
+		), scoped_enrollments AS (
+			SELECT e.id,e.academy_id,e.student_id,s.name AS studentName,c.name AS courseName
+			FROM enrollments e JOIN linked s ON s.id=e.student_id AND s.academy_id=e.academy_id
+			JOIN courses c ON c.id=e.course_id AND c.academy_id=e.academy_id
+		), scoped_invoices AS (
+			SELECT i.id,i.academy_id,i.amount_krw,i.status,e.studentName,e.courseName
+			FROM invoices i JOIN scoped_enrollments e ON e.id=i.enrollment_id
+			AND e.academy_id=i.academy_id AND e.student_id=i.student_id
+			WHERE i.status IN ('open','paid')
+		), scoped_payments AS (
+			SELECT p.id,p.invoice_id,p.academy_id,p.amount_krw,p.paid_at,p.method,i.studentName,i.courseName
+			FROM payments p JOIN scoped_invoices i ON i.id=p.invoice_id AND i.academy_id=p.academy_id
+			WHERE p.amount_krw>0 AND p.method IN ('manual','bank_import')
+		) `;
+// Only recorded payment fields, never a reconstructed aggregate or issuer/tax document.
+const validReceiptPaymentSql =
+	"typeof(amount_krw)='integer' AND amount_krw BETWEEN 1 AND 9007199254740991 AND julianday(paid_at) IS NOT NULL";
+function validReceiptDate(value: string): boolean {
+	if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value))
+		return false;
+	const date = new Date(value);
+	return Number.isFinite(date.getTime()) && date.toISOString() === value;
+}
+function receiptPaidAtLabel(paidAt: string): string {
+	return new Intl.DateTimeFormat('ko-KR', {
+		timeZone: 'Asia/Seoul',
+		year: 'numeric',
+		month: '2-digit',
+		day: '2-digit',
+		hour: '2-digit',
+		minute: '2-digit',
+		hour12: false
+	}).format(new Date(paidAt));
+}
+type ScopedReceiptRow = {
+	id: string;
+	studentName: string;
+	courseName: string;
+	description: string;
+	amountKrw: number;
+	paidAt: string;
+	method: 'manual' | 'bank_import';
+};
+export function simulationPortalReceipt(userId: string, academyId: string, paymentId: string) {
+	if (!userId || !academyId) return { status: 'denied' as const };
+	const db = getDatabase();
+	db.exec('BEGIN');
+	try {
+		const member = selectedSimulationMembership(userId, academyId);
+		if (member?.role !== 'parent' || member.linkedTeacherId !== null)
+			return { status: 'denied' as const };
+		const flag = db
+			.prepare('SELECT parent_portal_enabled AS enabled FROM academy_flags WHERE academy_id=?')
+			.get(academyId) as { enabled: number } | undefined;
+		if (flag && flag.enabled !== 1) return { status: 'denied' as const };
+		if (!paymentId) return { status: 'missing' as const };
+		const row = db
+			.prepare(
+				portalPaymentScope +
+					`SELECT id,studentName,courseName,'수강료' AS description,amount_krw AS amountKrw,paid_at AS paidAt,method
+   FROM scoped_payments WHERE id=? AND ${validReceiptPaymentSql}`
+			)
+			.get(academyId, userId, paymentId) as ScopedReceiptRow | undefined;
+		if (!row || !validReceiptDate(row.paidAt)) return { status: 'missing' as const };
+		const { paidAt, ...receipt } = row;
+		return {
+			status: 'ok' as const,
+			academyDisplayName: member.academyName,
+			receipt: { ...receipt, paidAtLabel: receiptPaidAtLabel(paidAt) }
+		};
+	} finally {
+		db.exec('ROLLBACK');
+	}
+}
+
 export function simulationPortalData(userId: string, academyId: string) {
 	if (!userId || !academyId) return null;
 	const db = getDatabase();
@@ -2043,26 +2124,7 @@ export function simulationPortalData(userId: string, academyId: string) {
 					? ('trial_locked' as const)
 					: ('active' as const);
 		// Persisted due-date source is not available in SQLite.
-		const scope = `WITH linked AS (
-			SELECT s.id,s.name,s.grade,s.academy_id FROM parent_student_links l
-			JOIN students s ON s.id=l.student_id AND s.academy_id=l.academy_id
-			JOIN memberships m ON m.user_id=l.parent_user_id AND m.academy_id=l.academy_id AND m.role='parent'
-			JOIN users u ON u.id=m.user_id
-			WHERE l.academy_id=? AND l.parent_user_id=?
-		), scoped_enrollments AS (
-			SELECT e.id,e.academy_id,e.student_id,s.name AS studentName,c.name AS courseName
-			FROM enrollments e JOIN linked s ON s.id=e.student_id AND s.academy_id=e.academy_id
-			JOIN courses c ON c.id=e.course_id AND c.academy_id=e.academy_id
-		), scoped_invoices AS (
-			SELECT i.id,i.academy_id,i.amount_krw,i.status,e.studentName,e.courseName
-			FROM invoices i JOIN scoped_enrollments e ON e.id=i.enrollment_id
-			AND e.academy_id=i.academy_id AND e.student_id=i.student_id
-			WHERE i.status IN ('open','paid')
-		), scoped_payments AS (
-			SELECT p.id,p.invoice_id,p.academy_id,p.amount_krw,p.paid_at,p.method,i.studentName,i.courseName
-			FROM payments p JOIN scoped_invoices i ON i.id=p.invoice_id AND i.academy_id=p.academy_id
-			WHERE p.amount_krw>0 AND p.method IN ('manual','bank_import')
-		) `;
+		const scope = portalPaymentScope;
 		const rows = parentPortalEnabled
 			? (db
 					.prepare(scope + 'SELECT id,name,grade FROM linked ORDER BY name,id')
@@ -2107,7 +2169,7 @@ export function simulationPortalData(userId: string, academyId: string) {
 						scope +
 							`SELECT id,studentName,courseName,'수강료' AS description,
 			amount_krw AS amountKrw,paid_at AS paidAt,method,NULL AS note,NULL AS externalRef
-			FROM scoped_payments WHERE julianday(paid_at) IS NOT NULL ORDER BY paid_at DESC,id LIMIT ?`
+			FROM scoped_payments WHERE ${validReceiptPaymentSql} ORDER BY paid_at DESC,id LIMIT ?`
 					)
 					.all(academyId, userId, paymentHistoryCap) as Array<{
 					id: string;
@@ -2121,18 +2183,9 @@ export function simulationPortalData(userId: string, academyId: string) {
 					externalRef: null;
 				}>)
 			: [];
-		const paymentHistory = paymentRows.map(({ paidAt, ...row }) => ({
-			...row,
-			paidAtLabel: new Intl.DateTimeFormat('ko-KR', {
-				timeZone: 'Asia/Seoul',
-				year: 'numeric',
-				month: '2-digit',
-				day: '2-digit',
-				hour: '2-digit',
-				minute: '2-digit',
-				hour12: false
-			}).format(new Date(paidAt))
-		}));
+		const paymentHistory = paymentRows
+			.filter((row) => validReceiptDate(row.paidAt))
+			.map(({ paidAt, ...row }) => ({ ...row, paidAtLabel: receiptPaidAtLabel(paidAt) }));
 		const recentAttendance = parentPortalEnabled
 			? (db
 					.prepare(
@@ -2185,7 +2238,8 @@ export function simulationPortalData(userId: string, academyId: string) {
 			recentAttendanceCap,
 			paymentHistoryCap,
 			settingsSupported: parentPortalEnabled && member.linkedTeacherId === null,
-			receiptPrintSupported: false
+			receiptPrintSupported: parentPortalEnabled && member.linkedTeacherId === null,
+			receiptPrintViaRoute: true
 		};
 	} finally {
 		db.exec('ROLLBACK');

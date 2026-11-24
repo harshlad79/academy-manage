@@ -81,7 +81,8 @@ export const load: PageServerLoad = async ({ locals, setHeaders }) => {
 				recentAttendanceCap: RECENT_ATTENDANCE_CAP,
 				paymentHistoryCap: PAYMENT_HISTORY_CAP,
 				settingsSupported: true,
-				receiptPrintSupported: true
+				receiptPrintSupported: true,
+				receiptPrintViaRoute: false
 			};
 		}
 		const links = await ParentStudentLink.find({ academyId, parentUserId: uid })
@@ -273,7 +274,8 @@ export const load: PageServerLoad = async ({ locals, setHeaders }) => {
 			recentAttendanceCap: RECENT_ATTENDANCE_CAP,
 			paymentHistoryCap: PAYMENT_HISTORY_CAP,
 			settingsSupported: true,
-			receiptPrintSupported: true
+			receiptPrintSupported: true,
+			receiptPrintViaRoute: false
 		};
 	} catch (e) {
 		console.error('[portal /p load]', e);

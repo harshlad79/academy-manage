@@ -216,7 +216,8 @@ describe('SQLite authenticated linked parent portal', () => {
 		expect(simulationRouteAllowed('portal-a', 'parent', '/p')).toBe(true);
 		expect(simulationRouteAllowed('academy-demo', 'office', '/p')).toBe(false);
 		expect(simulationRouteAllowed('academy-demo', 'parent', '/p/settings')).toBe(true);
-		for (const route of ['/p/receipt/[id]', '/p/child/[id]', '/payments'])
+		expect(simulationRouteAllowed('academy-demo', 'parent', '/p/receipt/[id]')).toBe(true);
+		for (const route of ['/p/child/[id]', '/payments'])
 			expect(simulationRouteAllowed('academy-demo', 'parent', route)).toBe(false);
 		const a = await context('academy-demo');
 		expect(

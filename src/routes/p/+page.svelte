@@ -234,7 +234,15 @@
 										{row.note ?? '—'}
 									</td>
 									<td class="px-3 py-2 whitespace-nowrap">
-										{#if data.receiptPrintSupported}
+										{#if data.receiptPrintSupported && data.receiptPrintViaRoute}
+											<a
+												href={resolve('/p/receipt/[id]', { id: row.id })}
+												data-sveltekit-reload
+												data-sveltekit-preload-data="off"
+												class="text-sm font-medium text-indigo-600 hover:text-indigo-800"
+												aria-label={`${row.studentName} 납부 영수증 보기`}>영수증</a
+											>
+										{:else if data.receiptPrintSupported}
 											<button
 												type="button"
 												class="text-sm font-medium text-indigo-600 hover:text-indigo-800"
