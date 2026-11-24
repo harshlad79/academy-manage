@@ -1,4 +1,5 @@
-import { fail } from '@sveltejs/kit';
+import { error, fail } from '@sveltejs/kit';
+import { sqliteDirectoryScope, validDirectoryFields } from '$lib/server/sqlite-student-scope';
 import { withAcademyScope } from '$lib/server/academy-scope';
 import { isPopulatedTeacherLean } from '$lib/server/mongo-populate-guards';
 import { Course } from '$lib/server/models/course';
@@ -26,9 +27,11 @@ export const load: PageServerLoad = async ({ url, locals }) => {
 	ensureDirectoryAccess(locals);
 	const q = url.searchParams.get('q')?.trim() ?? '';
 	if (isSqliteSimulationMode()) {
+		const actor = sqliteDirectoryScope(locals);
+		if (!actor) error(403, '클래스 관리 권한이 없습니다.');
 		return {
-			courses: simulationCourses(q),
-			teachers: simulationTeachers('academy-demo').map((t) => ({
+			courses: simulationCourses(actor.academyId, q),
+			teachers: simulationTeachers(actor.academyId).map((t) => ({
 				id: t.id,
 				label: t.subject ? `${t.name} (${t.subject})` : t.name
 			})),
@@ -84,12 +87,22 @@ export const actions: Actions = {
 	create: async ({ request, locals }) => {
 		const rg = gateDirectoryAction(locals);
 		if (!rg.ok) return failFromGate(rg);
+		if (isSqliteSimulationMode() && !sqliteDirectoryScope(locals))
+			return fail(403, { error: '클래스 관리 권한이 없습니다.' });
 		const data = await request.formData();
 		const v = validateCourseName(String(data.get('name') ?? ''));
 		if ('error' in v) return fail(400, { error: v.error });
 		const teacherId = String(data.get('teacherId') ?? '');
 		if (isSqliteSimulationMode()) {
-			if (!simulationCreateCourse(v.name, teacherId)) {
+			const actor = sqliteDirectoryScope(locals);
+			if (!actor) return fail(403, { error: '클래스 관리 권한이 없습니다.' });
+			if (
+				!validDirectoryFields(data, ['name', 'teacherId']) ||
+				!teacherId ||
+				teacherId.length > 256
+			)
+				return fail(400, { error: '잘못된 클래스 등록 항목입니다.' });
+			if (!simulationCreateCourse(actor.academyId, v.name, teacherId)) {
 				return fail(400, { error: '선택한 강사가 이 학원에 없습니다.' });
 			}
 			return { success: true as const };
@@ -110,10 +123,18 @@ export const actions: Actions = {
 	delete: async ({ request, locals }) => {
 		const rg = gateDirectoryAction(locals);
 		if (!rg.ok) return failFromGate(rg);
+		if (isSqliteSimulationMode() && !sqliteDirectoryScope(locals))
+			return fail(403, { error: '클래스 관리 권한이 없습니다.' });
 		const data = await request.formData();
 		const id = String(data.get('id') ?? '');
 		if (isSqliteSimulationMode()) {
-			if (simulationDeleteCourse(id)) return { success: true as const };
+			const actor = sqliteDirectoryScope(locals);
+			if (!actor) return fail(403, { error: '클래스 관리 권한이 없습니다.' });
+			if (!validDirectoryFields(data, ['id']) || !id || id.length > 256)
+				return fail(400, { error: '잘못된 클래스 ID입니다.' });
+			const result = simulationDeleteCourse(actor.academyId, id);
+			if (result === 'ok') return { success: true as const };
+			if (result === 'missing') return fail(404, { error: '해당 클래스를 찾지 못했습니다.' });
 			return fail(400, { error: '수강 등록이 있어 삭제할 수 없습니다.' });
 		}
 		let academyId;

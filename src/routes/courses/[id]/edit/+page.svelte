@@ -48,6 +48,9 @@
 					required
 					class="mt-1 w-full rounded-md border border-gray-300 px-3 py-2 text-sm shadow-sm focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500"
 				>
+					<option value="" disabled selected={data.course.teacherId === ''}
+						>담당 강사를 선택하세요.</option
+					>
 					{#each data.teachers as t (t.id)}
 						<option value={t.id} selected={t.id === data.course.teacherId}>{t.label}</option>
 					{/each}

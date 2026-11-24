@@ -119,7 +119,7 @@ describe('SQLite teacher directory tenant boundary', () => {
 			expect(simulationRouteAllowed('branch-teachers', 'office', route)).toBe(true);
 			expect(simulationRouteAllowed('branch-teachers', 'teacher', route)).toBe(false);
 		}
-		for (const route of ['/teachers/[id]', '/courses', '/settings/members'])
+		for (const route of ['/teachers/[id]', '/courses/[id]', '/settings/members'])
 			expect(simulationRouteAllowed('branch-teachers', 'office', route)).toBe(false);
 		const menu = await layout({
 			locals: actor,

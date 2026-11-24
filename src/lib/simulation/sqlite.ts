@@ -498,87 +498,99 @@ export function simulationUpdateTeacher(
 	);
 }
 
-export function simulationCourses(query = '') {
+export function simulationCourses(academyId: string, query = '') {
 	ensureSimulationSeed();
-	const db = getDatabase();
-	const rows = (
-		query
-			? db
-					.prepare(
-						`SELECT c.id, c.name, c.teacher_id AS teacherId, COALESCE(t.name, '') AS teacherName
-					 FROM courses c LEFT JOIN teachers t ON t.id = c.teacher_id
-					 WHERE c.academy_id = ? AND c.name LIKE ? ORDER BY c.name`
-					)
-					.all('academy-demo', `%${query}%`)
-			: db
-					.prepare(
-						`SELECT c.id, c.name, c.teacher_id AS teacherId, COALESCE(t.name, '') AS teacherName
-					 FROM courses c LEFT JOIN teachers t ON t.id = c.teacher_id
-					 WHERE c.academy_id = ? ORDER BY c.name`
-					)
-					.all('academy-demo')
-	) as Array<{
+	return getDatabase()
+		.prepare(
+			"SELECT c.id,c.name,COALESCE(t.id,'') AS teacherId,COALESCE(t.name,'') AS teacherName FROM courses c LEFT JOIN teachers t ON t.id=c.teacher_id AND t.academy_id=c.academy_id WHERE c.academy_id=? AND (?='' OR c.name LIKE ?) ORDER BY c.name"
+		)
+		.all(academyId, query, '%' + query + '%') as Array<{
 		id: string;
 		name: string;
 		teacherId: string;
 		teacherName: string;
 	}>;
-	return rows;
 }
 
-export function simulationCreateCourse(name: string, teacherId: string): boolean {
+export function simulationCreateCourse(
+	academyId: string,
+	name: string,
+	teacherId: string
+): boolean {
 	ensureSimulationSeed();
-	const db = getDatabase();
-	const teacher = db
-		.prepare('SELECT id FROM teachers WHERE academy_id = ? AND id = ?')
-		.get('academy-demo', teacherId);
-	if (!teacher) return false;
-	db.prepare('INSERT INTO courses (id, academy_id, name, teacher_id) VALUES (?, ?, ?, ?)').run(
-		`course-${randomUUID()}`,
-		'academy-demo',
-		name,
-		teacherId
-	);
-	return true;
-}
-
-export function simulationDeleteCourse(id: string): boolean {
-	ensureSimulationSeed();
-	const db = getDatabase();
-	const tied = db
-		.prepare('SELECT COUNT(*) AS count FROM enrollments WHERE academy_id = ? AND course_id = ?')
-		.get('academy-demo', id) as { count: number };
-	if (tied.count > 0) return false;
 	return (
-		db.prepare('DELETE FROM courses WHERE academy_id = ? AND id = ?').run('academy-demo', id)
-			.changes > 0
+		getDatabase()
+			.prepare(
+				'INSERT INTO courses (id,academy_id,name,teacher_id) SELECT ?,academy_id,?,id FROM teachers WHERE academy_id=? AND id=?'
+			)
+			.run('course-' + randomUUID(), name, academyId, teacherId).changes > 0
 	);
 }
 
-export function simulationCourse(id: string) {
+export function simulationDeleteCourse(
+	academyId: string,
+	id: string
+): 'ok' | 'missing' | 'referenced' {
 	ensureSimulationSeed();
 	const db = getDatabase();
-	return db
+	db.exec('BEGIN IMMEDIATE');
+	try {
+		if (!db.prepare('SELECT 1 FROM courses WHERE academy_id=? AND id=?').get(academyId, id)) {
+			db.exec('COMMIT');
+			return 'missing';
+		}
+		// Global IDs: protect any historical enrollment reference, including inconsistent legacy records.
+		if (db.prepare('SELECT 1 FROM enrollments WHERE course_id=? LIMIT 1').get(id)) {
+			db.exec('COMMIT');
+			return 'referenced';
+		}
+		const result = db.prepare('DELETE FROM courses WHERE academy_id=? AND id=?').run(academyId, id);
+		db.exec('COMMIT');
+		return result.changes > 0 ? 'ok' : 'missing';
+	} catch (e) {
+		db.exec('ROLLBACK');
+		throw e;
+	}
+}
+
+export function simulationCourse(academyId: string, id: string) {
+	ensureSimulationSeed();
+	return getDatabase()
 		.prepare(
-			'SELECT id, name, teacher_id AS teacherId FROM courses WHERE academy_id = ? AND id = ?'
+			"SELECT c.id,c.name,COALESCE(t.id,'') AS teacherId FROM courses c LEFT JOIN teachers t ON t.id=c.teacher_id AND t.academy_id=c.academy_id WHERE c.academy_id=? AND c.id=?"
 		)
-		.get('academy-demo', id) as { id: string; name: string; teacherId: string } | undefined;
+		.get(academyId, id) as { id: string; name: string; teacherId: string } | undefined;
 }
 
-export function simulationUpdateCourse(id: string, name: string, teacherId: string): boolean {
+export function simulationUpdateCourse(
+	academyId: string,
+	id: string,
+	name: string,
+	teacherId: string
+): 'ok' | 'missing' | 'invalid_teacher' {
 	ensureSimulationSeed();
 	const db = getDatabase();
-	if (
-		!db
-			.prepare('SELECT id FROM teachers WHERE academy_id = ? AND id = ?')
-			.get('academy-demo', teacherId)
-	)
-		return false;
-	return (
-		db
-			.prepare('UPDATE courses SET name = ?, teacher_id = ? WHERE academy_id = ? AND id = ?')
-			.run(name, teacherId, 'academy-demo', id).changes > 0
-	);
+	db.exec('BEGIN IMMEDIATE');
+	try {
+		if (!db.prepare('SELECT 1 FROM courses WHERE academy_id=? AND id=?').get(academyId, id)) {
+			db.exec('COMMIT');
+			return 'missing';
+		}
+		if (
+			!db.prepare('SELECT 1 FROM teachers WHERE academy_id=? AND id=?').get(academyId, teacherId)
+		) {
+			db.exec('COMMIT');
+			return 'invalid_teacher';
+		}
+		const result = db
+			.prepare('UPDATE courses SET name=?,teacher_id=? WHERE academy_id=? AND id=?')
+			.run(name, teacherId, academyId, id);
+		db.exec('COMMIT');
+		return result.changes > 0 ? 'ok' : 'missing';
+	} catch (e) {
+		db.exec('ROLLBACK');
+		throw e;
+	}
 }
 
 export function simulationEnrollments(studentId = '', courseId = '') {

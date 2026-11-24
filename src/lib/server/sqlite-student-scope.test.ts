@@ -124,7 +124,7 @@ describe('SQLite student tenant boundary', () => {
 		expect(simulationRouteAllowed('branch-students', 'office', '/students')).toBe(true);
 		expect(simulationRouteAllowed('branch-students', 'office', '/students/[id]/edit')).toBe(true);
 		expect(simulationRouteAllowed('branch-students', 'office', '/students/[id]')).toBe(false);
-		expect(simulationRouteAllowed('branch-students', 'office', '/courses')).toBe(false);
+		expect(simulationRouteAllowed('branch-students', 'office', '/courses/[id]')).toBe(false);
 		expect(simulationRouteAllowed('branch-students', 'teacher', '/students')).toBe(false);
 		const menu = await layout({
 			locals: actor,

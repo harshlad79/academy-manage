@@ -271,7 +271,9 @@ export function simulationRouteAllowed(
 			route === '/students' ||
 			route === '/students/[id]/edit' ||
 			route === '/teachers' ||
-			route === '/teachers/[id]/edit') &&
+			route === '/teachers/[id]/edit' ||
+			route === '/courses' ||
+			route === '/courses/[id]/edit') &&
 		['academy_admin', 'office', 'super_admin'].includes(role)
 	);
 }

@@ -1,4 +1,5 @@
 import { error, fail, redirect } from '@sveltejs/kit';
+import { sqliteDirectoryScope, validDirectoryFields } from '$lib/server/sqlite-student-scope';
 import { withAcademyScope } from '$lib/server/academy-scope';
 import { Course } from '$lib/server/models/course';
 import { Teacher } from '$lib/server/models/teacher';
@@ -21,11 +22,13 @@ function teacherLabel(t: { name: string; subject?: string | null }): string {
 export const load: PageServerLoad = async ({ params, locals }) => {
 	ensureDirectoryAccess(locals);
 	if (isSqliteSimulationMode()) {
-		const c = simulationCourse(params.id ?? '');
+		const actor = sqliteDirectoryScope(locals);
+		if (!actor) error(403, '클래스 관리 권한이 없습니다.');
+		const c = simulationCourse(actor.academyId, params.id ?? '');
 		if (!c) error(404, '클래스를 찾을 수 없습니다.');
 		return {
 			course: { id: c.id, name: c.name, teacherId: c.teacherId },
-			teachers: simulationTeachers('academy-demo').map((t) => ({
+			teachers: simulationTeachers(actor.academyId).map((t) => ({
 				id: t.id,
 				label: teacherLabel(t)
 			}))
@@ -66,14 +69,22 @@ export const actions: Actions = {
 	update: async ({ request, params, locals }) => {
 		const rg = gateDirectoryAction(locals);
 		if (!rg.ok) return failFromGate(rg);
+		if (isSqliteSimulationMode() && !sqliteDirectoryScope(locals))
+			return fail(403, { error: '클래스 관리 권한이 없습니다.' });
 		const data = await request.formData();
 		const v = validateCourseName(String(data.get('name') ?? ''));
 		if ('error' in v) return fail(400, { error: v.error });
 		const teacherId = String(data.get('teacherId') ?? '');
 		if (!teacherId) return fail(400, { error: '담당 강사를 선택하세요.' });
 		if (isSqliteSimulationMode()) {
-			if (!simulationUpdateCourse(params.id ?? '', v.name, teacherId))
-				return fail(400, { error: '선택한 강사가 없거나 클래스를 찾지 못했습니다.' });
+			const actor = sqliteDirectoryScope(locals);
+			if (!actor) return fail(403, { error: '클래스 관리 권한이 없습니다.' });
+			if (!validDirectoryFields(data, ['name', 'teacherId']) || teacherId.length > 256)
+				return fail(400, { error: '잘못된 클래스 수정 항목입니다.' });
+			const result = simulationUpdateCourse(actor.academyId, params.id ?? '', v.name, teacherId);
+			if (result === 'missing') return fail(404, { error: '해당 클래스를 찾지 못했습니다.' });
+			if (result === 'invalid_teacher')
+				return fail(400, { error: '선택한 강사가 이 학원에 없습니다.' });
 			redirect(303, '/courses');
 		}
 		if (!params.id?.match(/^[a-f\d]{24}$/i)) return fail(400, { error: '잘못된 ID입니다.' });
