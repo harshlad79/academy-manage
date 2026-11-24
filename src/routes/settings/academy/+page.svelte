@@ -32,6 +32,37 @@
 		<button type="submit" class="rounded bg-indigo-600 px-4 py-2 text-sm text-white">저장</button>
 	</form>
 	<p class="mt-6 text-sm text-gray-600">
-		SQLite에서는 은행 자동 조회, 소통·공지, 계정 초대 설정을 지원하지 않습니다.
+		소통·공지를 비활성화하면 학원 내 공지 조회·게시·삭제가 중지되고 학부모 포털에서 공지가
+		숨겨집니다. 기존 공지와 대상 정보는 유지됩니다.
+	</p>
+	{#if data.communicationsEnabled === null}
+		<p role="alert" class="mt-3 text-red-700">
+			저장된 기능 설정이 올바르지 않아 소통·공지 설정을 변경할 수 없습니다.
+		</p>
+	{:else}
+		<form method="POST" action="?/saveCommunications" class="mt-3 space-y-3">
+			<input type="hidden" name="academyId" value={data.academyId} />
+			<input
+				type="hidden"
+				name="expectedCommunicationsEnabled"
+				value={String(data.communicationsEnabled)}
+			/>
+			<label for="communicationsEnabled" class="block text-sm font-medium">소통·공지</label>
+			<select
+				id="communicationsEnabled"
+				name="communicationsEnabled"
+				value={String(data.communicationsEnabled)}
+				class="rounded border border-gray-300 px-3 py-2"
+			>
+				<option value="true">활성화</option>
+				<option value="false">비활성화</option>
+			</select>
+			<button type="submit" class="rounded bg-indigo-600 px-4 py-2 text-sm text-white"
+				>소통·공지 저장</button
+			>
+		</form>
+	{/if}
+	<p class="mt-6 text-sm text-gray-600">
+		SQLite에서는 은행 자동 조회, 외부 이메일·SMS·푸시 발송, 계정 초대 설정을 지원하지 않습니다.
 	</p>
 </section>

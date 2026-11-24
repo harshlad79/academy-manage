@@ -55,7 +55,7 @@ export const NAV_LINK_SETTINGS = { href: '/settings/members', label: '학원 설
 
 export const NAV_LINK_SQLITE_ACADEMY_SETTINGS = {
 	href: '/settings/academy',
-	label: '학부모 포털 설정'
+	label: '학원 기능 설정'
 } as const;
 
 export type AppNavLink =

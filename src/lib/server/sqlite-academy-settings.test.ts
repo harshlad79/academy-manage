@@ -104,12 +104,14 @@ describe('SQLite academy portal settings', () => {
 		expect(await read(await context())).toEqual({
 			academyId: 'r22-a',
 			academyName: 'Settings A',
-			parentPortalEnabled: true
+			parentPortalEnabled: true,
+			communicationsEnabled: false
 		});
 		expect(await read(await context('r22-b'))).toEqual({
 			academyId: 'r22-b',
 			academyName: 'Settings B',
-			parentPortalEnabled: true
+			parentPortalEnabled: true,
+			communicationsEnabled: true
 		});
 		expect(snapshot()).toEqual(before);
 	});

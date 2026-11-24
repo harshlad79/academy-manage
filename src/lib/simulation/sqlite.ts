@@ -2326,13 +2326,21 @@ function readAcademyPortalSettings(userId: string, academyId: string) {
 	const member = selectedSimulationMembership(userId, academyId);
 	if (member?.role !== 'academy_admin' || member.linkedTeacherId !== null) return null;
 	const flag = getDatabase()
-		.prepare('SELECT parent_portal_enabled AS enabled FROM academy_flags WHERE academy_id=?')
-		.get(academyId) as { enabled: number } | undefined;
+		.prepare(
+			'SELECT parent_portal_enabled AS enabled, communications_enabled AS communications, billing_auto_import AS billing FROM academy_flags WHERE academy_id=?'
+		)
+		.get(academyId) as { enabled: number; communications: number; billing: number } | undefined;
 	if (flag && flag.enabled !== 0 && flag.enabled !== 1) return null;
 	return {
 		academyId,
 		academyName: member.academyName,
-		parentPortalEnabled: flag ? flag.enabled === 1 : true
+		parentPortalEnabled: flag ? flag.enabled === 1 : true,
+		communicationsEnabled: flag
+			? (flag.communications === 0 || flag.communications === 1) &&
+				(flag.billing === 0 || flag.billing === 1)
+				? flag.communications === 1
+				: null
+			: true
 	};
 }
 
@@ -2363,6 +2371,31 @@ export function simulationSaveAcademyPortalSettings(
 		db.prepare(
 			`INSERT INTO academy_flags (academy_id,billing_auto_import,parent_portal_enabled,communications_enabled)
     VALUES (?,1,?,1) ON CONFLICT(academy_id) DO UPDATE SET parent_portal_enabled=excluded.parent_portal_enabled`
+		).run(academyId, Number(next));
+		db.exec('COMMIT');
+		return 'ok';
+	} finally {
+		if (db.isTransaction) db.exec('ROLLBACK');
+	}
+}
+
+export function simulationSaveAcademyCommunicationsSettings(
+	userId: string,
+	academyId: string,
+	expected: boolean,
+	next: boolean
+): 'ok' | 'denied' | 'stale' {
+	if (typeof expected !== 'boolean' || typeof next !== 'boolean') return 'denied';
+	const db = getDatabase();
+	db.exec('BEGIN IMMEDIATE');
+	try {
+		const data = readAcademyPortalSettings(userId, academyId);
+		if (!data || data.communicationsEnabled === null) return 'denied';
+		if (data.communicationsEnabled !== expected) return 'stale';
+		// Only this flag is edited. The other flags keep their current values or existing defaults.
+		db.prepare(
+			`INSERT INTO academy_flags (academy_id,billing_auto_import,parent_portal_enabled,communications_enabled)
+   VALUES (?,1,1,?) ON CONFLICT(academy_id) DO UPDATE SET communications_enabled=excluded.communications_enabled`
 		).run(academyId, Number(next));
 		db.exec('COMMIT');
 		return 'ok';

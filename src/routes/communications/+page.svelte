@@ -47,7 +47,8 @@
 			class="mt-4 rounded-md border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900"
 			role="status"
 		>
-			이 학원에서는 <strong>소통·공지</strong> 기능이 비활성화되어 있습니다. 플랫폼 관리자에게 문의하세요.
+			이 학원에서는 <strong>소통·공지</strong> 기능이 비활성화되어 있습니다.
+			{data.localTargeting ? '학원 관리자에게 문의하세요.' : '플랫폼 관리자에게 문의하세요.'}
 		</p>
 	{:else}
 		{#if !data.localTargeting}
