@@ -23,7 +23,12 @@ import { ensureDirectoryAccess, failFromGate, gateDirectoryAction } from '$lib/s
 import type { Actions, PageServerLoad } from './$types';
 import { sqliteStudentScope, validStudentFields } from '$lib/server/sqlite-student-scope';
 import { isSqliteSimulationMode } from '$lib/server/simulation-mode';
-import { simulationStudent, simulationUpdateStudent } from '$lib/simulation/sqlite';
+import {
+	simulationStudent,
+	simulationUpdateStudent,
+	simulationParentLinkData,
+	simulationMutateParentLink
+} from '$lib/simulation/sqlite';
 
 const MAX_NAME = 120;
 const MAX_GRADE = 40;
@@ -44,9 +49,12 @@ export const load: PageServerLoad = async ({ params, locals, url }) => {
 	ensureDirectoryAccess(locals);
 	if (isSqliteSimulationMode()) {
 		const actor = sqliteStudentScope(locals);
-		if (!actor) error(403, '학생 관리 권한이 없습니다.');
+		if (!actor || !locals.user || actor.role !== locals.academyMembership?.role)
+			error(403, '학생 관리 권한이 없습니다.');
 		const s = simulationStudent(actor.academyId, params.id ?? '');
 		if (!s) error(404, '학생을 찾을 수 없습니다.');
+		const parents = simulationParentLinkData(locals.user.id, actor.academyId, actor.role, s.id);
+		if (!parents) error(403, '학생 관리 권한이 없습니다.');
 		return {
 			student: {
 				id: s.id,
@@ -55,11 +63,11 @@ export const load: PageServerLoad = async ({ params, locals, url }) => {
 				guardianName: s.guardianName ?? '',
 				guardianPhone: s.guardianPhone ?? ''
 			},
-			linkedParents: [],
-			candidateParents: [],
+			...parents,
 			pendingParentInvite: null,
 			academyName: actor.academyName,
-			parentManagementSupported: false,
+			parentManagementSupported: true,
+			parentInviteSupported: false,
 			inviteAcceptOrigin: url.origin,
 			noticeMessage: null
 		};
@@ -126,6 +134,7 @@ export const load: PageServerLoad = async ({ params, locals, url }) => {
 			pendingParentInvite,
 			academyName: academy?.name ?? '학원',
 			parentManagementSupported: true,
+			parentInviteSupported: true,
 			inviteAcceptOrigin: resolveInviteMailOrigin(process.env as InviteMailEnv, url.origin),
 			noticeMessage: inviteMailNoticeMessage(notice) ?? inviteSmsNoticeMessage(notice)
 		};
@@ -187,6 +196,40 @@ async function createParentInviteForPhone(
 		requestOrigin,
 		'create'
 	);
+}
+
+async function mutateSqliteParentLink(
+	locals: App.Locals,
+	studentId: string,
+	request: Request,
+	action: 'link' | 'unlink'
+) {
+	const actor = sqliteStudentScope(locals);
+	if (!actor || actor.role !== locals.academyMembership?.role || !locals.user)
+		return fail(403, { error: '학생 관리 권한이 없습니다.' });
+	const data = await request.formData();
+	const parentUserId = data.get('parentUserId');
+	if (
+		!validStudentFields(data, ['parentUserId']) ||
+		typeof parentUserId !== 'string' ||
+		!USER_ID_RE.test(parentUserId)
+	)
+		return fail(400, { error: '학부모 사용자 ID 형식이 올바르지 않습니다.' });
+	const result = simulationMutateParentLink(
+		locals.user.id,
+		actor.academyId,
+		actor.role,
+		studentId,
+		parentUserId,
+		action
+	);
+	if (result === 'denied') return fail(403, { error: '학생 관리 권한이 없습니다.' });
+	if (result === 'student_missing') return fail(404, { error: '학생을 찾을 수 없습니다.' });
+	if (result === 'parent_missing')
+		return fail(400, { error: '이 학원의 학부모(parent) 멤버십이 아닙니다.' });
+	if (result === 'duplicate') return fail(400, { error: '이미 연결된 학부모입니다.' });
+	if (result === 'link_missing') return fail(404, { error: '연결을 찾을 수 없습니다.' });
+	redirect(303, `/students/${studentId}/edit`);
 }
 
 export const actions: Actions = {
@@ -252,7 +295,7 @@ export const actions: Actions = {
 		const rg = gateDirectoryAction(locals);
 		if (!rg.ok) return failFromGate(rg);
 		if (isSqliteSimulationMode())
-			return fail(403, { error: 'SQLite 시뮬레이션에서 학부모 초대 및 연결은 지원하지 않습니다.' });
+			return fail(403, { error: 'SQLite 시뮬레이션에서 학부모 초대는 지원하지 않습니다.' });
 		if (!params.id || !isOid(params.id)) return fail(400, { error: '잘못된 ID입니다.' });
 		let academyId;
 		try {
@@ -290,7 +333,7 @@ export const actions: Actions = {
 		const rg = gateDirectoryAction(locals);
 		if (!rg.ok) return failFromGate(rg);
 		if (isSqliteSimulationMode())
-			return fail(403, { error: 'SQLite 시뮬레이션에서 학부모 초대 및 연결은 지원하지 않습니다.' });
+			return fail(403, { error: 'SQLite 시뮬레이션에서 학부모 초대는 지원하지 않습니다.' });
 		if (!params.id || !isOid(params.id)) return fail(400, { error: '잘못된 ID입니다.' });
 		let academyId;
 		try {
@@ -327,7 +370,7 @@ export const actions: Actions = {
 		const rg = gateDirectoryAction(locals);
 		if (!rg.ok) return failFromGate(rg);
 		if (isSqliteSimulationMode())
-			return fail(403, { error: 'SQLite 시뮬레이션에서 학부모 초대 및 연결은 지원하지 않습니다.' });
+			return mutateSqliteParentLink(locals, params.id ?? '', request, 'link');
 		if (!params.id || !isOid(params.id)) return fail(400, { error: '잘못된 ID입니다.' });
 		let academyId;
 		try {
@@ -369,7 +412,7 @@ export const actions: Actions = {
 		const rg = gateDirectoryAction(locals);
 		if (!rg.ok) return failFromGate(rg);
 		if (isSqliteSimulationMode())
-			return fail(403, { error: 'SQLite 시뮬레이션에서 학부모 초대 및 연결은 지원하지 않습니다.' });
+			return mutateSqliteParentLink(locals, params.id ?? '', request, 'unlink');
 		if (!params.id || !isOid(params.id)) return fail(400, { error: '잘못된 ID입니다.' });
 		let academyId;
 		try {

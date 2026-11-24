@@ -118,7 +118,8 @@ describe('SQLite student tenant boundary', () => {
 		expect(await read(actor, 'branch-a')).toMatchObject({
 			academyName: 'Branch students',
 			student: { name: 'Branch Alpha', guardianName: 'Fixture guardian' },
-			parentManagementSupported: false
+			parentManagementSupported: true,
+			parentInviteSupported: false
 		});
 		await expect(read(actor, foreign)).rejects.toMatchObject({ status: 404 });
 		expect(simulationRouteAllowed('branch-students', 'office', '/students')).toBe(true);
@@ -169,19 +170,14 @@ describe('SQLite student tenant boundary', () => {
 		expect(await act(actor, 'delete', { id: created.id })).toMatchObject({ success: true });
 		expect(row(created.id)).toBeUndefined();
 	});
-	it('preserves all dependent records and rejects unsupported linked-parent actions', async () => {
+	it('preserves all dependent records and rejects unsupported invitation actions', async () => {
 		const actor = await context();
 		for (const id of ['branch-enrolled', 'branch-invoiced', 'branch-lead']) {
 			const before = row(id);
 			expect(await act(actor, 'delete', { id })).toMatchObject({ status: 400 });
 			expect(row(id)).toEqual(before);
 		}
-		for (const action of [
-			'createParentSmsInvite',
-			'resendParentSmsInvite',
-			'linkParent',
-			'unlinkParent'
-		]) {
+		for (const action of ['createParentSmsInvite', 'resendParentSmsInvite']) {
 			expect(
 				await act(
 					actor,

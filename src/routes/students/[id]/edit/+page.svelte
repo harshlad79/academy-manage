@@ -102,7 +102,7 @@
 			</a>
 		</div>
 	</form>
-	{#if data.parentManagementSupported}
+	{#if data.parentInviteSupported}
 		<div class="mt-10 border-t border-gray-200 pt-6">
 			<h2 class="text-lg font-semibold text-gray-900">학부모 SMS 초대</h2>
 			<p class="mt-1 text-sm text-gray-500">
@@ -149,11 +149,18 @@
 				</div>
 			{/if}
 		</div>
-
+	{:else}
+		<p role="status" class="mt-6 text-sm text-gray-600">
+			SQLite 시뮬레이션에서는 이미 등록된 계정만 연결할 수 있습니다. 학부모 초대와 포털의 자녀 정보
+			조회는 아직 지원하지 않습니다.
+		</p>
+	{/if}
+	{#if data.parentManagementSupported}
 		<div class="mt-10 border-t border-gray-200 pt-6">
 			<h2 class="text-lg font-semibold text-gray-900">학부모 연결</h2>
 			<p class="mt-1 text-sm text-gray-500">
-				학원의 학부모 계정과 이 학생을 연결합니다. 학부모는 연결된 자녀의 데이터만 볼 수 있습니다.
+				학원의 기존 학부모 계정과 이 학생을 연결합니다. 보호자 연락처만으로는 계정이 연결되지
+				않습니다.
 			</p>
 
 			<div class="mt-4 overflow-hidden rounded-lg border border-gray-200 bg-white shadow-sm">
@@ -230,9 +237,6 @@
 			{/if}
 		</div>
 	{:else}
-		<p role="status" class="mt-6 text-sm text-gray-600">
-			SQLite 시뮬레이션에서는 보호자 연락처만 관리합니다. 학부모 초대 및 계정 연결은 지원하지
-			않습니다.
-		</p>
+		<p role="status" class="mt-6 text-sm text-gray-600">학부모 계정 연결은 지원하지 않습니다.</p>
 	{/if}
 </section>

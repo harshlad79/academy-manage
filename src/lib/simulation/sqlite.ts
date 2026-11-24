@@ -73,6 +73,31 @@ function getDatabase(): DatabaseSync {
 			guardian_name TEXT,
 			guardian_phone TEXT
 		);
+		CREATE UNIQUE INDEX IF NOT EXISTS students_academy_id ON students(academy_id,id);
+		CREATE TABLE IF NOT EXISTS parent_student_links (
+			academy_id TEXT NOT NULL,
+			parent_user_id TEXT NOT NULL REFERENCES users(id),
+			student_id TEXT NOT NULL,
+			PRIMARY KEY (academy_id,parent_user_id,student_id),
+			FOREIGN KEY (academy_id,student_id) REFERENCES students(academy_id,id),
+			FOREIGN KEY (parent_user_id,academy_id) REFERENCES memberships(user_id,academy_id)
+		);
+		CREATE TRIGGER IF NOT EXISTS parent_link_require_parent
+		BEFORE INSERT ON parent_student_links
+		WHEN NOT EXISTS (SELECT 1 FROM memberships m JOIN users u ON u.id=m.user_id
+			WHERE m.user_id=NEW.parent_user_id AND m.academy_id=NEW.academy_id AND m.role='parent')
+		BEGIN SELECT RAISE(ABORT,'Parent membership required'); END;
+		CREATE TRIGGER IF NOT EXISTS parent_link_immutable
+		BEFORE UPDATE ON parent_student_links
+		BEGIN SELECT RAISE(ABORT,'Replace parent links explicitly'); END;
+		CREATE INDEX IF NOT EXISTS parent_links_student ON parent_student_links(student_id);
+		CREATE TRIGGER IF NOT EXISTS parent_link_membership_deleted
+		AFTER DELETE ON memberships
+		BEGIN DELETE FROM parent_student_links WHERE academy_id=OLD.academy_id AND parent_user_id=OLD.user_id; END;
+		CREATE TRIGGER IF NOT EXISTS parent_link_membership_changed
+		BEFORE UPDATE OF role,user_id,academy_id ON memberships
+		WHEN NEW.role<>'parent' OR NEW.user_id<>OLD.user_id OR NEW.academy_id<>OLD.academy_id
+		BEGIN DELETE FROM parent_student_links WHERE academy_id=OLD.academy_id AND parent_user_id=OLD.user_id; END;
 		CREATE TABLE IF NOT EXISTS courses (
 			id TEXT PRIMARY KEY,
 			academy_id TEXT NOT NULL REFERENCES academies(id),
@@ -386,9 +411,10 @@ export function simulationDeleteStudent(
 			.prepare(
 				`SELECT 1 FROM enrollments WHERE student_id = ?
 			UNION ALL SELECT 1 FROM invoices WHERE student_id = ?
-			UNION ALL SELECT 1 FROM leads WHERE student_id = ? LIMIT 1`
+			UNION ALL SELECT 1 FROM leads WHERE student_id = ?
+			UNION ALL SELECT 1 FROM parent_student_links WHERE student_id = ? LIMIT 1`
 			)
-			.get(id, id, id);
+			.get(id, id, id, id);
 		if (referenced) {
 			db.exec('COMMIT');
 			return 'referenced';
@@ -419,6 +445,96 @@ export function simulationStudent(academyId: string, id: string) {
 				guardianPhone: string | null;
 		  }
 		| undefined;
+}
+
+/** Existing identities only: contact fields do not establish account authority. */
+function parentLinkActor(userId: string, academyId: string, role: SimulationRole) {
+	const member = readSimulationMemberships(userId).find((m) => m.academyId === academyId);
+	return (
+		member &&
+		member.role === role &&
+		['academy_admin', 'office', 'super_admin'].includes(member.role)
+	);
+}
+
+export function simulationParentLinkData(
+	userId: string,
+	academyId: string,
+	role: SimulationRole,
+	studentId: string
+) {
+	ensureSimulationSeed();
+	const db = getDatabase();
+	if (
+		!parentLinkActor(userId, academyId, role) ||
+		!db.prepare('SELECT 1 FROM students WHERE academy_id=? AND id=?').get(academyId, studentId)
+	)
+		return null;
+	const rows = db
+		.prepare(
+			`SELECT m.user_id AS parentUserId, EXISTS (
+			SELECT 1 FROM parent_student_links l WHERE l.academy_id=m.academy_id
+			AND l.parent_user_id=m.user_id AND l.student_id=?
+		) AS linked FROM memberships m JOIN users u ON u.id=m.user_id
+		WHERE m.academy_id=? AND m.role='parent' ORDER BY m.user_id`
+		)
+		.all(studentId, academyId) as Array<{ parentUserId: string; linked: number }>;
+	return {
+		linkedParents: rows.filter((r) => r.linked).map(({ parentUserId }) => ({ parentUserId })),
+		candidateParents: rows.filter((r) => !r.linked).map(({ parentUserId }) => ({ parentUserId }))
+	};
+}
+
+export function simulationMutateParentLink(
+	userId: string,
+	academyId: string,
+	role: SimulationRole,
+	studentId: string,
+	parentUserId: string,
+	action: 'link' | 'unlink'
+): 'ok' | 'denied' | 'student_missing' | 'parent_missing' | 'duplicate' | 'link_missing' {
+	ensureSimulationSeed();
+	const db = getDatabase();
+	db.exec('BEGIN IMMEDIATE');
+	try {
+		let result: ReturnType<typeof simulationMutateParentLink>;
+		if (!parentLinkActor(userId, academyId, role)) {
+			result = 'denied';
+		} else if (
+			!db.prepare('SELECT 1 FROM students WHERE academy_id=? AND id=?').get(academyId, studentId)
+		) {
+			result = 'student_missing';
+		} else if (
+			!db
+				.prepare(
+					`SELECT 1 FROM memberships m JOIN users u ON u.id=m.user_id
+			WHERE m.academy_id=? AND m.user_id=? AND m.role='parent'`
+				)
+				.get(academyId, parentUserId)
+		) {
+			result = action === 'link' ? 'parent_missing' : 'link_missing';
+		} else if (action === 'link') {
+			const changed = db
+				.prepare(
+					`INSERT INTO parent_student_links(academy_id,parent_user_id,student_id)
+				VALUES (?,?,?) ON CONFLICT(academy_id,parent_user_id,student_id) DO NOTHING`
+				)
+				.run(academyId, parentUserId, studentId);
+			result = changed.changes ? 'ok' : 'duplicate';
+		} else {
+			const changed = db
+				.prepare(
+					'DELETE FROM parent_student_links WHERE academy_id=? AND parent_user_id=? AND student_id=?'
+				)
+				.run(academyId, parentUserId, studentId);
+			result = changed.changes ? 'ok' : 'link_missing';
+		}
+		db.exec('COMMIT');
+		return result;
+	} catch (e) {
+		db.exec('ROLLBACK');
+		throw e;
+	}
 }
 
 export function simulationUpdateStudent(
