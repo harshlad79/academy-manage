@@ -1870,7 +1870,7 @@ export function simulationPortalData(userId: string, academyId: string) {
 		const flags = db
 			.prepare('SELECT parent_portal_enabled AS enabled FROM academy_flags WHERE academy_id=?')
 			.get(academyId) as { enabled: number } | undefined;
-		const parentPortalEnabled = flags?.enabled !== 0;
+		const parentPortalEnabled = flags === undefined || flags.enabled === 1;
 		const academyOperationalStatus =
 			member.status === 'inactive'
 				? ('inactive' as const)
@@ -2005,6 +2005,57 @@ export function simulationPortalData(userId: string, academyId: string) {
 		};
 	} finally {
 		db.exec('ROLLBACK');
+	}
+}
+
+/** Local SQLite settings expose only the consumed parent portal flag. */
+function readAcademyPortalSettings(userId: string, academyId: string) {
+	if (!userId || !academyId) return null;
+	const member = selectedSimulationMembership(userId, academyId);
+	if (member?.role !== 'academy_admin' || member.linkedTeacherId !== null) return null;
+	const flag = getDatabase()
+		.prepare('SELECT parent_portal_enabled AS enabled FROM academy_flags WHERE academy_id=?')
+		.get(academyId) as { enabled: number } | undefined;
+	if (flag && flag.enabled !== 0 && flag.enabled !== 1) return null;
+	return {
+		academyId,
+		academyName: member.academyName,
+		parentPortalEnabled: flag ? flag.enabled === 1 : true
+	};
+}
+
+export function simulationAcademyPortalSettings(userId: string, academyId: string) {
+	const db = getDatabase();
+	db.exec('BEGIN');
+	try {
+		return readAcademyPortalSettings(userId, academyId);
+	} finally {
+		db.exec('ROLLBACK');
+	}
+}
+
+export function simulationSaveAcademyPortalSettings(
+	userId: string,
+	academyId: string,
+	expected: boolean,
+	next: boolean
+): 'ok' | 'denied' | 'stale' {
+	if (typeof expected !== 'boolean' || typeof next !== 'boolean') return 'denied';
+	const db = getDatabase();
+	db.exec('BEGIN IMMEDIATE');
+	try {
+		const data = readAcademyPortalSettings(userId, academyId);
+		if (!data) return 'denied';
+		if (data.parentPortalEnabled !== expected) return 'stale';
+		// Preserve all other flags. New rows use the existing platform default (COALESCE(...,1)).
+		db.prepare(
+			`INSERT INTO academy_flags (academy_id,billing_auto_import,parent_portal_enabled,communications_enabled)
+    VALUES (?,1,?,1) ON CONFLICT(academy_id) DO UPDATE SET parent_portal_enabled=excluded.parent_portal_enabled`
+		).run(academyId, Number(next));
+		db.exec('COMMIT');
+		return 'ok';
+	} finally {
+		if (db.isTransaction) db.exec('ROLLBACK');
 	}
 }
 

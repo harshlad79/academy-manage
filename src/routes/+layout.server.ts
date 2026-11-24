@@ -6,7 +6,7 @@ import {
 	simulationRouteAllowed,
 	type AcademySwitcherData
 } from '$lib/server/active-academy';
-import { navLinksForRole } from '$lib/server/rbac';
+import { navLinksForRole, NAV_LINK_SQLITE_ACADEMY_SETTINGS } from '$lib/server/rbac';
 import type { LayoutServerLoad } from './$types';
 import { isSqliteSimulationMode } from '$lib/server/simulation-mode';
 
@@ -53,6 +53,12 @@ export const load: LayoutServerLoad = async ({ locals, url }) => {
 			!limitedSimulation ||
 			simulationRouteAllowed(locals.simulationAcademyId, membership?.role ?? null, link.href)
 	);
+	if (
+		isSqliteSimulationMode() &&
+		membership?.role === 'academy_admin' &&
+		locals.simulationAcademyId
+	)
+		links.push(NAV_LINK_SQLITE_ACADEMY_SETTINGS);
 	if (limitedSimulation && path === '/')
 		return {
 			user: locals.user,

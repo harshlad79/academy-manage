@@ -53,12 +53,18 @@ export const NAV_LINK_PLATFORM = { href: '/platform', label: '플랫폼' } as co
 /** 원장·전체관리자 — 학원 멤버 초대 */
 export const NAV_LINK_SETTINGS = { href: '/settings/members', label: '학원 설정' } as const;
 
+export const NAV_LINK_SQLITE_ACADEMY_SETTINGS = {
+	href: '/settings/academy',
+	label: '학부모 포털 설정'
+} as const;
+
 export type AppNavLink =
 	| (typeof NAV_LINKS_FULL)[number]
 	| (typeof NAV_LINKS_TEACHER)[number]
 	| (typeof NAV_LINKS_PARENT)[number]
 	| typeof NAV_LINK_PLATFORM
-	| typeof NAV_LINK_SETTINGS;
+	| typeof NAV_LINK_SETTINGS
+	| typeof NAV_LINK_SQLITE_ACADEMY_SETTINGS;
 
 export function navLinksForRole(role: AcademyRole | null): readonly AppNavLink[] {
 	if (!role) return [];
