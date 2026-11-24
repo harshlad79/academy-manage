@@ -131,6 +131,16 @@ function getDatabase(): DatabaseSync {
 			created_by_user_id TEXT NOT NULL,
 			created_at TEXT NOT NULL
 		);
+		CREATE UNIQUE INDEX IF NOT EXISTS announcements_academy_id ON announcements(academy_id,id);
+		CREATE TABLE IF NOT EXISTS announcement_audiences (
+			academy_id TEXT NOT NULL,
+			announcement_id TEXT NOT NULL,
+			target_type TEXT NOT NULL CHECK(target_type IN ('all','student','course')),
+			target_id TEXT,
+			PRIMARY KEY (academy_id,announcement_id),
+			FOREIGN KEY (academy_id,announcement_id) REFERENCES announcements(academy_id,id) ON DELETE CASCADE,
+			CHECK ((target_type='all' AND target_id IS NULL) OR (target_type IN ('student','course') AND target_id IS NOT NULL AND length(target_id)>0))
+		);
 		CREATE TABLE IF NOT EXISTS attendance (
 			enrollment_id TEXT NOT NULL,
 			session_date TEXT NOT NULL,
@@ -1014,6 +1024,153 @@ export function simulationDeleteAnnouncement(id: string): boolean {
 	);
 }
 
+type AnnouncementScope = {
+	userId: string;
+	academyId: string;
+	role: SimulationRole;
+	linkedTeacherId: string | null;
+};
+type AnnouncementAudience = { value: string; label: string };
+function communicationsMember(scope: AnnouncementScope) {
+	if (
+		!scope.userId ||
+		!scope.academyId ||
+		!['academy_admin', 'office'].includes(scope.role) ||
+		scope.linkedTeacherId !== null
+	)
+		return null;
+	const member = selectedSimulationMembership(scope.userId, scope.academyId);
+	if (
+		!member ||
+		member.role !== scope.role ||
+		member.linkedTeacherId !== null ||
+		member.status === 'inactive' ||
+		(member.status === 'trial' &&
+			member.trialEndsAt !== null &&
+			(!Number.isFinite(Date.parse(member.trialEndsAt)) ||
+				Date.parse(member.trialEndsAt) < Date.now()))
+	)
+		return null;
+	return member;
+}
+function communicationsFlag(db: DatabaseSync, academyId: string) {
+	const flag = db
+		.prepare('SELECT communications_enabled AS enabled FROM academy_flags WHERE academy_id=?')
+		.get(academyId) as { enabled: number } | undefined;
+	return flag === undefined || flag.enabled === 1;
+}
+function announcementScopeVersion(scope: AnnouncementScope) {
+	return createHash('sha256')
+		.update(JSON.stringify([scope.userId, scope.academyId, scope.role]))
+		.digest('hex');
+}
+function announcementOptions(db: DatabaseSync, academyId: string): AnnouncementAudience[] {
+	const students = db
+		.prepare('SELECT id,name FROM students WHERE academy_id=? ORDER BY name,id')
+		.all(academyId) as { id: string; name: string }[];
+	const courses = db
+		.prepare('SELECT id,name FROM courses WHERE academy_id=? ORDER BY name,id')
+		.all(academyId) as { id: string; name: string }[];
+	return [
+		{ value: 'all', label: '학원 전체 학부모' },
+		...students.map((s) => ({ value: 'student:' + s.id, label: '학생: ' + s.name })),
+		...courses.map((c) => ({ value: 'course:' + c.id, label: '반: ' + c.name }))
+	];
+}
+export function simulationCommunicationsData(scope: AnnouncementScope) {
+	const db = getDatabase();
+	db.exec('BEGIN');
+	try {
+		if (!communicationsMember(scope)) return null;
+		const enabled = communicationsFlag(db, scope.academyId);
+		const targetOptions = enabled ? announcementOptions(db, scope.academyId) : [];
+		const announcements = enabled
+			? (db
+					.prepare(
+						`SELECT a.id,a.title,a.body,a.created_by_user_id AS createdByUserId,a.created_at AS createdAt,
+			CASE WHEN t.target_type='all' AND t.target_id IS NULL THEN 'all' ELSE t.target_type||':'||t.target_id END AS target
+			FROM announcements a JOIN announcement_audiences t ON t.announcement_id=a.id AND t.academy_id=a.academy_id
+			WHERE a.academy_id=? AND ((t.target_type='all' AND t.target_id IS NULL) OR (t.target_type='student' AND EXISTS(SELECT 1 FROM students s WHERE s.id=t.target_id AND s.academy_id=a.academy_id)) OR (t.target_type='course' AND EXISTS(SELECT 1 FROM courses c WHERE c.id=t.target_id AND c.academy_id=a.academy_id))) ORDER BY a.created_at DESC,a.id LIMIT 20`
+					)
+					.all(scope.academyId) as {
+					id: string;
+					title: string;
+					body: string;
+					createdByUserId: string;
+					createdAt: string;
+					target: string;
+				}[])
+			: [];
+		return {
+			communicationsEnabled: enabled,
+			canManageCommunications: enabled,
+			scopeVersion: announcementScopeVersion(scope),
+			targetOptions,
+			announcements
+		};
+	} finally {
+		db.exec('ROLLBACK');
+	}
+}
+export function simulationPublishTargetedAnnouncement(
+	scope: AnnouncementScope,
+	version: string,
+	target: string,
+	title: string,
+	body: string
+): 'ok' | 'denied' | 'stale' | 'invalid' {
+	const db = getDatabase();
+	db.exec('BEGIN IMMEDIATE');
+	try {
+		if (!communicationsMember(scope) || !communicationsFlag(db, scope.academyId)) return 'denied';
+		if (version !== announcementScopeVersion(scope)) return 'stale';
+		if (
+			!title.trim() ||
+			title.length > 120 ||
+			!body.trim() ||
+			body.length > 4000 ||
+			!announcementOptions(db, scope.academyId).some((o) => o.value === target)
+		)
+			return 'invalid';
+		const id = 'announcement-' + randomUUID();
+		const kind = target === 'all' ? 'all' : target.slice(0, target.indexOf(':'));
+		const targetId = kind === 'all' ? null : target.slice(target.indexOf(':') + 1);
+		db.prepare(
+			'INSERT INTO announcements (id,academy_id,title,body,created_by_user_id,created_at) VALUES (?,?,?,?,?,?)'
+		).run(id, scope.academyId, title.trim(), body.trim(), scope.userId, new Date().toISOString());
+		db.prepare(
+			'INSERT INTO announcement_audiences (academy_id,announcement_id,target_type,target_id) VALUES (?,?,?,?)'
+		).run(scope.academyId, id, kind, targetId);
+		db.exec('COMMIT');
+		return 'ok';
+	} finally {
+		if (db.isTransaction) db.exec('ROLLBACK');
+	}
+}
+export function simulationWithdrawTargetedAnnouncement(
+	scope: AnnouncementScope,
+	version: string,
+	id: string
+): 'ok' | 'denied' | 'stale' | 'missing' {
+	const db = getDatabase();
+	db.exec('BEGIN IMMEDIATE');
+	try {
+		if (!communicationsMember(scope) || !communicationsFlag(db, scope.academyId)) return 'denied';
+		if (version !== announcementScopeVersion(scope)) return 'stale';
+		const row = db
+			.prepare(
+				'SELECT 1 FROM announcements a JOIN announcement_audiences t ON t.announcement_id=a.id AND t.academy_id=a.academy_id WHERE a.academy_id=? AND a.id=?'
+			)
+			.get(scope.academyId, id);
+		if (!row) return 'missing';
+		db.prepare('DELETE FROM announcements WHERE academy_id=? AND id=?').run(scope.academyId, id);
+		db.exec('COMMIT');
+		return 'ok';
+	} finally {
+		if (db.isTransaction) db.exec('ROLLBACK');
+	}
+}
+
 export type SimulationAttendanceScope = {
 	userId: string;
 	academyId: string;
@@ -1885,7 +2042,7 @@ export function simulationPortalData(userId: string, academyId: string) {
 							Date.parse(member.trialEndsAt) < Date.now())
 					? ('trial_locked' as const)
 					: ('active' as const);
-		// No targeted announcement or persisted due-date source exists in SQLite.
+		// Persisted due-date source is not available in SQLite.
 		const scope = `WITH linked AS (
 			SELECT s.id,s.name,s.grade,s.academy_id FROM parent_student_links l
 			JOIN students s ON s.id=l.student_id AND s.academy_id=l.academy_id
@@ -1992,12 +2149,34 @@ export function simulationPortalData(userId: string, academyId: string) {
 					courseName: string;
 				}>)
 			: [];
+		const communicationsEnabled = communicationsFlag(db, academyId);
+		const announcements =
+			parentPortalEnabled && communicationsEnabled && member.linkedTeacherId === null
+				? (db
+						.prepare(
+							scope +
+								`SELECT a.id,a.title,a.body,a.created_at AS createdAt
+			FROM announcements a JOIN announcement_audiences t ON t.announcement_id=a.id AND t.academy_id=a.academy_id
+			WHERE a.academy_id=? AND (
+				(t.target_type='all' AND t.target_id IS NULL) OR
+				(t.target_type='student' AND EXISTS(SELECT 1 FROM linked l WHERE l.id=t.target_id AND l.academy_id=a.academy_id)) OR
+				(t.target_type='course' AND EXISTS(SELECT 1 FROM linked l JOIN enrollments e ON e.student_id=l.id AND e.academy_id=l.academy_id
+					JOIN courses c ON c.id=e.course_id AND c.academy_id=e.academy_id WHERE c.id=t.target_id AND c.academy_id=a.academy_id))
+			) ORDER BY a.created_at DESC,a.id LIMIT 10`
+						)
+						.all(academyId, userId, academyId) as {
+						id: string;
+						title: string;
+						body: string;
+						createdAt: string;
+					}[])
+				: [];
 		return {
 			academyDisplayName: member.academyName,
 			academyOperationalStatus,
 			parentPortalEnabled,
-			communicationsEnabled: false,
-			announcements: [] as Array<{ id: string; title: string; body: string; createdAt: string }>,
+			communicationsEnabled,
+			announcements,
 			students,
 			openInvoiceLines,
 			earliestOpenDueDate: null,

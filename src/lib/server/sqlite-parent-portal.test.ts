@@ -110,7 +110,7 @@ describe('SQLite authenticated linked parent portal', () => {
 		expect(data).toMatchObject({
 			academyDisplayName: 'Portal A',
 			parentPortalEnabled: true,
-			communicationsEnabled: false,
+			communicationsEnabled: true,
 			announcements: [],
 			students: [
 				{

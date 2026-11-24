@@ -1,4 +1,4 @@
-import { fail } from '@sveltejs/kit';
+import { error, fail } from '@sveltejs/kit';
 import { withAcademyScope } from '$lib/server/academy-scope';
 import { academyAllowsCommunications } from '$lib/server/academy-flags';
 import {
@@ -20,9 +20,9 @@ import {
 import type { Actions, PageServerLoad } from './$types';
 import { isSqliteSimulationMode } from '$lib/server/simulation-mode';
 import {
-	simulationAnnouncements,
-	simulationCreateAnnouncement,
-	simulationDeleteAnnouncement
+	simulationCommunicationsData,
+	simulationPublishTargetedAnnouncement,
+	simulationWithdrawTargetedAnnouncement
 } from '$lib/simulation/sqlite';
 
 const ANNOUNCEMENTS_LIMIT = 20;
@@ -33,9 +33,13 @@ export type AnnouncementRow = {
 	body: string;
 	createdByUserId: string;
 	createdAt: string;
+	target?: string;
 };
 
 const empty = {
+	localTargeting: false,
+	scopeVersion: '',
+	targetOptions: [] as { value: string; label: string }[],
 	communicationsEnabled: true,
 	canManageCommunications: false,
 	parentStudentLinkCount: 0,
@@ -48,21 +52,49 @@ const empty = {
 	dbError: null as string | null
 };
 
-export const load: PageServerLoad = async ({ locals }) => {
+function sqliteScope(locals: App.Locals) {
+	const m = locals.academyMembership;
+	if (
+		!locals.user?.id ||
+		!locals.simulationAcademyId ||
+		!m ||
+		!['academy_admin', 'office'].includes(m.role) ||
+		m.linkedTeacherId !== null
+	)
+		return null;
+	return {
+		userId: locals.user.id,
+		academyId: locals.simulationAcademyId,
+		role: m.role,
+		linkedTeacherId: m.linkedTeacherId
+	};
+}
+function exactForm(fd: FormData, keys: string[]) {
+	const actual = [...fd.keys()];
+	return (
+		actual.length === keys.length &&
+		keys.every((k) => typeof fd.get(k) === 'string' && fd.getAll(k).length === 1)
+	);
+}
+const denied = '공지 접근 권한이 없습니다.';
+function localResult(result: 'ok' | 'denied' | 'stale' | 'invalid' | 'missing') {
+	if (result === 'denied') return fail(403, { error: denied });
+	if (result === 'stale')
+		return fail(409, { error: '학원 또는 계정이 변경되었습니다. 다시 선택하세요.' });
+	if (result === 'invalid') return fail(400, { error: '유효한 공지 대상과 내용을 입력하세요.' });
+	if (result === 'missing') return fail(404, { error: '공지를 찾지 못했습니다.' });
+	return { success: true as const };
+}
+
+export const load: PageServerLoad = async ({ locals, setHeaders }) => {
 	ensureStaffAcademyMember(locals);
 	if (isSqliteSimulationMode()) {
-		return {
-			communicationsEnabled: true,
-			canManageCommunications: isElevatedStaffRole(locals.academyMembership!.role),
-			parentStudentLinkCount: 0,
-			parentMembershipCount: 1,
-			studentCount: 2,
-			leadNewCount: 0,
-			leadWaitlistedCount: 0,
-			leadConvertedCount: 0,
-			announcements: simulationAnnouncements(),
-			dbError: null as string | null
-		};
+		const scope = sqliteScope(locals);
+		if (!scope) error(403, denied);
+		const data = simulationCommunicationsData(scope);
+		if (!data) error(403, denied);
+		setHeaders({ 'cache-control': 'private, no-store' });
+		return { ...empty, ...data, localTargeting: true };
 	}
 	try {
 		const { academyId } = await withAcademyScope();
@@ -99,6 +131,7 @@ export const load: PageServerLoad = async ({ locals }) => {
 			createdAt: a.createdAt.toISOString()
 		}));
 		return {
+			...empty,
 			communicationsEnabled,
 			canManageCommunications: isElevatedStaffRole(locals.academyMembership!.role),
 			parentStudentLinkCount,
@@ -133,8 +166,19 @@ export const actions: Actions = {
 		if (!body || body.length > ANNOUNCEMENT_BODY_MAX)
 			return fail(400, { error: `내용은 1~${ANNOUNCEMENT_BODY_MAX}자로 입력하세요.` });
 		if (isSqliteSimulationMode()) {
-			simulationCreateAnnouncement(title, body, uid);
-			return { success: true as const };
+			const scope = sqliteScope(locals);
+			if (!scope) return fail(403, { error: denied });
+			if (!exactForm(fd, ['scopeVersion', 'target', 'title', 'body']))
+				return fail(400, { error: '유효한 공지 대상과 내용을 입력하세요.' });
+			return localResult(
+				simulationPublishTargetedAnnouncement(
+					scope,
+					fd.get('scopeVersion') as string,
+					fd.get('target') as string,
+					title,
+					body
+				)
+			);
 		}
 		let academyId;
 		try {
@@ -158,8 +202,13 @@ export const actions: Actions = {
 		const fd = await request.formData();
 		const id = fd.get('id')?.toString()?.trim() ?? '';
 		if (isSqliteSimulationMode()) {
-			if (!simulationDeleteAnnouncement(id)) return fail(404, { error: '공지를 찾지 못했습니다.' });
-			return { success: true as const };
+			const scope = sqliteScope(locals);
+			if (!scope) return fail(403, { error: denied });
+			if (!exactForm(fd, ['scopeVersion', 'id']) || !id)
+				return fail(400, { error: '잘못된 공지 ID입니다.' });
+			return localResult(
+				simulationWithdrawTargetedAnnouncement(scope, fd.get('scopeVersion') as string, id)
+			);
 		}
 		let academyId;
 		try {
