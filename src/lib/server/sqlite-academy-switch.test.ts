@@ -236,6 +236,7 @@ describe('SQLite selected academy session', () => {
 			'/students/[id]',
 			'/teachers/[id]',
 			'/courses/[id]',
+			'/enrollments/[id]',
 			'/attendance',
 			'/settings/members',
 			'/p',
@@ -251,7 +252,8 @@ describe('SQLite selected academy session', () => {
 			'/teachers',
 			'/teachers/[id]/edit',
 			'/courses',
-			'/courses/[id]/edit'
+			'/courses/[id]/edit',
+			'/enrollments'
 		]) {
 			const student = await request(route, 'academy-branch');
 			expect((await student.run()).status).toBe(200);

@@ -1,4 +1,5 @@
-import { fail } from '@sveltejs/kit';
+import { error, fail } from '@sveltejs/kit';
+import { sqliteDirectoryScope, validDirectoryFields } from '$lib/server/sqlite-student-scope';
 import { Types } from 'mongoose';
 import { withAcademyScope } from '$lib/server/academy-scope';
 import { syncLeadEnrolledAt } from '$lib/server/lead-enrolled-at';
@@ -29,7 +30,9 @@ export const load: PageServerLoad = async ({ url, locals }) => {
 	const studentId = url.searchParams.get('studentId')?.trim() ?? '';
 	const courseId = url.searchParams.get('courseId')?.trim() ?? '';
 	if (isSqliteSimulationMode()) {
-		const simulation = simulationEnrollments(studentId, courseId);
+		const actor = sqliteDirectoryScope(locals);
+		if (!actor) error(403, '수강 관리 권한이 없습니다.');
+		const simulation = simulationEnrollments(actor.academyId, studentId, courseId);
 		return {
 			...simulation,
 			filterStudentId: studentId,
@@ -103,13 +106,23 @@ export const actions: Actions = {
 	create: async ({ request, locals }) => {
 		const rg = gateDirectoryAction(locals);
 		if (!rg.ok) return failFromGate(rg);
+		if (isSqliteSimulationMode() && !sqliteDirectoryScope(locals))
+			return fail(403, { error: '수강 관리 권한이 없습니다.' });
 		const data = await request.formData();
 		const studentId = String(data.get('studentId') ?? '');
 		const courseId = String(data.get('courseId') ?? '');
 		if (isSqliteSimulationMode()) {
+			const actor = sqliteDirectoryScope(locals);
+			if (!actor) return fail(403, { error: '수강 관리 권한이 없습니다.' });
+			if (
+				!validDirectoryFields(data, ['studentId', 'courseId']) ||
+				studentId.length > 256 ||
+				courseId.length > 256
+			)
+				return fail(400, { error: '잘못된 수강 등록 항목입니다.' });
 			if (!studentId) return fail(400, { error: '학생을 선택하세요.' });
 			if (!courseId) return fail(400, { error: '클래스를 선택하세요.' });
-			const result = simulationCreateEnrollment(studentId, courseId);
+			const result = simulationCreateEnrollment(actor.academyId, studentId, courseId);
 			if (result === 'missing-student')
 				return fail(400, { error: '선택한 학생이 이 학원에 없습니다.' });
 			if (result === 'missing-course')
@@ -147,11 +160,20 @@ export const actions: Actions = {
 	delete: async ({ request, locals }) => {
 		const rg = gateDirectoryAction(locals);
 		if (!rg.ok) return failFromGate(rg);
+		if (isSqliteSimulationMode() && !sqliteDirectoryScope(locals))
+			return fail(403, { error: '수강 관리 권한이 없습니다.' });
 		const data = await request.formData();
 		const id = String(data.get('id') ?? '');
 		if (isSqliteSimulationMode()) {
-			if (!simulationDeleteEnrollment(id))
+			const actor = sqliteDirectoryScope(locals);
+			if (!actor) return fail(403, { error: '수강 관리 권한이 없습니다.' });
+			if (!validDirectoryFields(data, ['id']) || !id || id.length > 256)
+				return fail(400, { error: '잘못된 수강 ID입니다.' });
+			const result = simulationDeleteEnrollment(actor.academyId, id);
+			if (result === 'missing')
 				return fail(404, { error: '해당 학원에서 수강을 찾지 못했습니다.' });
+			if (result === 'referenced')
+				return fail(400, { error: '청구, 출결 또는 보강 기록이 있어 수강을 삭제할 수 없습니다.' });
 			return { success: true as const };
 		}
 		let academyId;

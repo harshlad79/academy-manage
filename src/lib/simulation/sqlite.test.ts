@@ -27,8 +27,9 @@ test('portal announcements reflect published and deleted state', () => {
 test('invoice revenue belongs only to the purchased course', () => {
 	sim.simulationCreateCourse('academy-demo', 'Other course', 'teacher-demo');
 	const course = sim.simulationCourses('academy-demo').find((c) => c.name === 'Other course')!;
-	sim.simulationCreateEnrollment('student-1', course.id);
-	const enrollment = sim.simulationEnrollments('student-1', course.id).enrollments[0];
+	sim.simulationCreateEnrollment('academy-demo', 'student-1', course.id);
+	const enrollment = sim.simulationEnrollments('academy-demo', 'student-1', course.id)
+		.enrollments[0];
 	sim.simulationCreateInvoice(enrollment.id, 12345);
 	const invoice = sim.simulationPaymentsData().rows.find((i) => i.amountKrw === 12345)!;
 	expect(invoice.courseName).toBe('Other course');

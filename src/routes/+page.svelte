@@ -29,8 +29,8 @@
 
 	{#if data.simulationScopeLimited}
 		<p role="status" class="mt-4 rounded border border-amber-200 bg-amber-50 p-3 text-sm">
-			이 학원의 시뮬레이션은 현재 학원 전환, 학생 관리, 강사 관리, 클래스 관리, 수납 및 정산 경로만
-			지원합니다. 다른 업무는 아직 사용할 수 없습니다.
+			이 학원의 시뮬레이션은 현재 학원 전환, 학생 관리, 강사 관리, 클래스 관리, 수강 관리, 수납 및
+			정산 경로만 지원합니다. 다른 업무는 아직 사용할 수 없습니다.
 		</p>
 		{#if data.navLinks.some((link) => link.href === '/students')}
 			<a href={resolve('/students')} class="mt-4 block rounded border bg-white p-4"
@@ -40,6 +40,11 @@
 		{#if data.navLinks.some((link) => link.href === '/teachers')}
 			<a href={resolve('/teachers')} class="mt-4 block rounded border bg-white p-4"
 				>강사 {data.teacherCount}명 · 강사 관리 →</a
+			>
+		{/if}
+		{#if data.navLinks.some((link) => link.href === '/enrollments')}
+			<a href={resolve('/enrollments')} class="mt-4 block rounded border bg-white p-4"
+				>수강 {data.enrollmentCount}건 · 수강 관리 →</a
 			>
 		{/if}
 		{#if data.navLinks.some((link) => link.href === '/payments')}

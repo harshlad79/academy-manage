@@ -593,23 +593,25 @@ export function simulationUpdateCourse(
 	}
 }
 
-export function simulationEnrollments(studentId = '', courseId = '') {
+export function simulationEnrollments(academyId: string, studentId = '', courseId = '') {
 	ensureSimulationSeed();
 	const db = getDatabase();
 	const students = db
 		.prepare('SELECT id, name FROM students WHERE academy_id = ? ORDER BY name')
-		.all('academy-demo') as Array<{ id: string; name: string }>;
+		.all(academyId) as Array<{ id: string; name: string }>;
 	const courses = db
 		.prepare('SELECT id, name FROM courses WHERE academy_id = ? ORDER BY name')
-		.all('academy-demo') as Array<{ id: string; name: string }>;
+		.all(academyId) as Array<{ id: string; name: string }>;
 	const rows = db
 		.prepare(
-			`SELECT e.id, e.student_id AS studentId, s.name AS studentName, e.course_id AS courseId, c.name AS courseName
-		FROM enrollments e JOIN students s ON s.id = e.student_id JOIN courses c ON c.id = e.course_id
-		WHERE e.academy_id = ? AND (? = '' OR e.student_id = ?) AND (? = '' OR e.course_id = ?)
-		ORDER BY e.id DESC`
+			`SELECT e.id, s.id AS studentId, s.name AS studentName, c.id AS courseId, c.name AS courseName
+   FROM enrollments e
+   JOIN students s ON s.id = e.student_id AND s.academy_id = e.academy_id
+   JOIN courses c ON c.id = e.course_id AND c.academy_id = e.academy_id
+   WHERE e.academy_id = ? AND (? = '' OR s.id = ?) AND (? = '' OR c.id = ?)
+   ORDER BY e.id DESC`
 		)
-		.all('academy-demo', studentId, studentId, courseId, courseId) as Array<{
+		.all(academyId, studentId, studentId, courseId, courseId) as Array<{
 		id: string;
 		studentId: string;
 		studentName: string;
@@ -620,44 +622,93 @@ export function simulationEnrollments(studentId = '', courseId = '') {
 }
 
 export function simulationCreateEnrollment(
+	academyId: string,
 	studentId: string,
 	courseId: string
 ): 'ok' | 'missing-student' | 'missing-course' | 'duplicate' {
 	ensureSimulationSeed();
 	const db = getDatabase();
-	if (
-		!db
-			.prepare('SELECT id FROM students WHERE academy_id = ? AND id = ?')
-			.get('academy-demo', studentId)
-	)
-		return 'missing-student';
-	if (
-		!db
-			.prepare('SELECT id FROM courses WHERE academy_id = ? AND id = ?')
-			.get('academy-demo', courseId)
-	)
-		return 'missing-course';
-	if (
-		db
-			.prepare(
-				'SELECT id FROM enrollments WHERE academy_id = ? AND student_id = ? AND course_id = ?'
-			)
-			.get('academy-demo', studentId, courseId)
-	)
-		return 'duplicate';
-	db.prepare(
-		'INSERT INTO enrollments (id, academy_id, student_id, course_id) VALUES (?, ?, ?, ?)'
-	).run(`enrollment-${randomUUID()}`, 'academy-demo', studentId, courseId);
-	return 'ok';
+	db.exec('BEGIN IMMEDIATE');
+	try {
+		if (
+			!db
+				.prepare('SELECT id FROM students WHERE academy_id = ? AND id = ?')
+				.get(academyId, studentId)
+		) {
+			db.exec('COMMIT');
+			return 'missing-student';
+		}
+		if (
+			!db.prepare('SELECT id FROM courses WHERE academy_id = ? AND id = ?').get(academyId, courseId)
+		) {
+			db.exec('COMMIT');
+			return 'missing-course';
+		}
+		if (
+			db
+				.prepare(
+					'SELECT id FROM enrollments WHERE academy_id = ? AND student_id = ? AND course_id = ?'
+				)
+				.get(academyId, studentId, courseId)
+		) {
+			db.exec('COMMIT');
+			return 'duplicate';
+		}
+		db.prepare(
+			'INSERT INTO enrollments (id, academy_id, student_id, course_id) VALUES (?, ?, ?, ?)'
+		).run(`enrollment-${randomUUID()}`, academyId, studentId, courseId);
+		db.exec('COMMIT');
+		return 'ok';
+	} catch (e) {
+		db.exec('ROLLBACK');
+		throw e;
+	}
 }
 
-export function simulationDeleteEnrollment(id: string): boolean {
+export function simulationDeleteEnrollment(
+	academyId: string,
+	id: string
+): 'ok' | 'missing' | 'referenced' {
 	ensureSimulationSeed();
-	return (
-		getDatabase()
-			.prepare('DELETE FROM enrollments WHERE academy_id = ? AND id = ?')
-			.run('academy-demo', id).changes > 0
-	);
+	const db = getDatabase();
+	db.exec('BEGIN IMMEDIATE');
+	try {
+		// A corrupt legacy association must not become a reachable directory record.
+		if (
+			!db
+				.prepare(
+					`SELECT 1 FROM enrollments e
+   JOIN students s ON s.id=e.student_id AND s.academy_id=e.academy_id
+   JOIN courses c ON c.id=e.course_id AND c.academy_id=e.academy_id
+   WHERE e.academy_id=? AND e.id=?`
+				)
+				.get(academyId, id)
+		) {
+			db.exec('COMMIT');
+			return 'missing';
+		}
+		// IDs are global. Protect even inconsistent cross-academy invoice references.
+		if (
+			db
+				.prepare(
+					`SELECT 1 FROM invoices WHERE enrollment_id=?
+   UNION ALL SELECT 1 FROM attendance WHERE enrollment_id=?
+   UNION ALL SELECT 1 FROM makeup_sessions WHERE enrollment_id=? LIMIT 1`
+				)
+				.get(id, id, id)
+		) {
+			db.exec('COMMIT');
+			return 'referenced';
+		}
+		const result = db
+			.prepare('DELETE FROM enrollments WHERE academy_id=? AND id=?')
+			.run(academyId, id);
+		db.exec('COMMIT');
+		return result.changes > 0 ? 'ok' : 'missing';
+	} catch (e) {
+		db.exec('ROLLBACK');
+		throw e;
+	}
 }
 
 export function simulationSettingsData() {
