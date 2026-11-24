@@ -1,3 +1,4 @@
+import { error } from '@sveltejs/kit';
 import { withAcademyScope } from '$lib/server/academy-scope';
 import { formatSeoulYearMonth, seoulMonthRange } from '$lib/server/date-seoul';
 import {
@@ -23,11 +24,14 @@ export const load: PageServerLoad = async ({ url, locals }) => {
 	const bounds = range ?? seoulMonthRange(defaultMonth)!;
 	const { start, endExclusive } = bounds;
 	if (isSqliteSimulationMode()) {
-		const user = simulationUser(locals.user?.id ?? 'testuser');
+		const user = simulationUser(locals.user?.id ?? '');
+		if (!user || !['academy_admin', 'office', 'super_admin', 'teacher'].includes(user.role))
+			error(403, '리포트 접근 권한이 없습니다.');
 		const result = simulationCourseRevenueData(
 			monthParam,
-			user?.role ?? 'academy_admin',
-			user?.linkedTeacherId ?? null
+			user.role,
+			user.linkedTeacherId,
+			user.academyId
 		);
 		return {
 			monthParam,

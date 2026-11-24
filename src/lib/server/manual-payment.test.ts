@@ -1,0 +1,300 @@
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import * as sim from '$lib/simulation/sqlite';
+import { actions, load } from '../../routes/payments/+page.server';
+import { load as reportLoad } from '../../routes/reports/course-revenue/+page.server';
+import { GET as reportExport } from '../../routes/reports/course-revenue/export/+server';
+import { load as dashboardLoad } from '../../routes/+page.server';
+import { formatSeoulYearMonth } from '$lib/server/date-seoul';
+
+vi.mock('$lib/server/simulation-mode', () => ({ isSqliteSimulationMode: () => true }));
+vi.mock('$lib/server/academy-scope', () => ({
+	withAcademyScope: () => {
+		throw new Error('MongoDB forbidden in SQLite fixture');
+	}
+}));
+
+const directory = mkdtempSync(join(tmpdir(), 'academy-manual-payment-'));
+const path = join(directory, 'test.sqlite');
+const originalPath = process.env.SIMULATION_DB_PATH;
+let db: DatabaseSync;
+
+beforeAll(() => {
+	process.env.SIMULATION_DB_PATH = path;
+	sim.ensureSimulationSeed();
+	db = new DatabaseSync(path);
+	db.exec(`
+		INSERT INTO academies (id,name,status) VALUES ('academy-foreign','Fixture foreign','active');
+		INSERT INTO users (id,name,email) VALUES ('office-test','Office','office@example.test'), ('foreign-admin','Foreign','foreign@example.test');
+		INSERT INTO memberships (user_id,academy_id,role) VALUES ('office-test','academy-demo','office'), ('foreign-admin','academy-foreign','academy_admin');
+		INSERT INTO students (id,academy_id,name) VALUES ('foreign-student','academy-foreign','Foreign fixture');
+		INSERT INTO courses (id,academy_id,name) VALUES ('foreign-course','academy-foreign','Foreign course');
+		INSERT INTO enrollments (id,academy_id,student_id,course_id) VALUES ('foreign-enrollment','academy-foreign','foreign-student','foreign-course');
+	`);
+});
+afterAll(() => {
+	db?.close();
+	if (originalPath === undefined) delete process.env.SIMULATION_DB_PATH;
+	else process.env.SIMULATION_DB_PATH = originalPath;
+	rmSync(directory, { recursive: true, force: true });
+});
+function invoice(id: string, foreign = false) {
+	db.prepare(
+		'INSERT INTO invoices (id,academy_id,enrollment_id,student_id,amount_krw,status) VALUES (?,?,?,?,?,?)'
+	).run(
+		id,
+		foreign ? 'academy-foreign' : 'academy-demo',
+		foreign ? 'foreign-enrollment' : 'enrollment-1',
+		foreign ? 'foreign-student' : 'student-1',
+		10000,
+		'open'
+	);
+}
+function state(id: string) {
+	return {
+		invoice: db.prepare('SELECT status,amount_krw FROM invoices WHERE id=?').get(id),
+		receipts: db
+			.prepare(
+				'SELECT id,amount_krw,recorded_by_user_id,academy_id FROM payments WHERE invoice_id=? ORDER BY rowid'
+			)
+			.all(id)
+	};
+}
+function locals(actorId: string | null, spoof = false): App.Locals {
+	const actor = actorId ? sim.simulationUser(actorId) : null;
+	return {
+		user: actorId
+			? {
+					id: actorId,
+					name: 'Fixture',
+					email: 'fixture@example.test',
+					emailVerified: true,
+					createdAt: new Date(0),
+					updatedAt: new Date(0)
+				}
+			: null,
+		session: null,
+		academyMembership: spoof
+			? { role: 'academy_admin', linkedTeacherId: null }
+			: actor
+				? { role: actor.role, linkedTeacherId: actor.linkedTeacherId }
+				: null
+	};
+}
+async function pay(actor: string | null, id: string, amount?: string, key?: string, spoof = false) {
+	const body = new URLSearchParams({ id });
+	if (amount !== undefined) body.set('amountKrw', amount);
+	if (key !== undefined) body.set('requestId', key);
+	const action = actions.markPaid!;
+	return action({
+		request: new Request('http://localhost/payments?/markPaid', { method: 'POST', body }),
+		locals: locals(actor, spoof)
+	} as Parameters<typeof action>[0]);
+}
+async function read(actor: string) {
+	return load({ url: new URL('http://localhost/payments'), locals: locals(actor) } as Parameters<
+		typeof load
+	>[0]);
+}
+describe('SQLite manual receipt (PRD §7.3, owner-authorized partial extension)', () => {
+	it('records two partial receipts, replay is a no-op and legacy full payment settles only remaining balance', async () => {
+		invoice('partial');
+		expect(await pay('testuser', 'partial', '3000', 'key-a')).toMatchObject({ success: true });
+		expect(state('partial')).toMatchObject({
+			invoice: { status: 'open', amount_krw: 10000 },
+			receipts: [{ amount_krw: 3000, recorded_by_user_id: 'testuser' }]
+		});
+		const first = state('partial');
+		expect(await pay('testuser', 'partial', '3000', 'key-a')).toMatchObject({ success: true });
+		expect(state('partial')).toEqual(first);
+		expect(await pay('testuser', 'partial', '2000', 'key-a')).toMatchObject({ status: 409 });
+		expect(state('partial')).toEqual(first);
+		expect(await pay('office-test', 'partial', '2000', 'key-b')).toMatchObject({ success: true });
+		const data = await read('testuser');
+		expect(data?.rows.find((r: { id: string }) => r.id === 'partial')).toMatchObject({
+			status: 'open',
+			receivedKrw: 5000,
+			remainingKrw: 5000
+		});
+		expect(await pay('testuser', 'partial')).toMatchObject({ success: true });
+		expect(state('partial')).toMatchObject({
+			invoice: { status: 'paid' },
+			receipts: [{ amount_krw: 3000 }, { amount_krw: 2000 }, { amount_krw: 5000 }]
+		});
+		expect(await pay('testuser', 'partial')).toMatchObject({ status: 400 });
+		expect(await pay('testuser', 'partial', '3000', 'key-a')).toMatchObject({ success: true });
+		expect(state('partial').receipts).toHaveLength(3);
+	});
+	it('preserves full-only legacy behavior', async () => {
+		invoice('full');
+		expect(await pay('testuser', 'full')).toMatchObject({ success: true });
+		expect(state('full')).toMatchObject({
+			invoice: { status: 'paid' },
+			receipts: [{ amount_krw: 10000 }]
+		});
+		expect(await pay('testuser', 'full')).toMatchObject({ status: 400 });
+	});
+	it('rejects overpayment, malformed amount and missing key without writes', async () => {
+		invoice('invalid');
+		const before = state('invalid');
+		for (const [amount, key] of [
+			['10001', 'over'],
+			['0', 'zero'],
+			['-1', 'negative'],
+			['1.5', 'fraction'],
+			['0x10', 'hex'],
+			['1e2', 'exp'],
+			['', 'empty'],
+			['1000', '']
+		] as const) {
+			expect(await pay('testuser', 'invalid', amount, key)).toMatchObject({ status: 400 });
+			expect(state('invalid')).toEqual(before);
+		}
+		expect(await pay('testuser', 'invalid', '1000')).toMatchObject({ status: 400 });
+		expect(state('invalid')).toEqual(before);
+	});
+	it.each(['teacher-demo', 'parent-kim', 'unknown-user', 'superadmin'] as const)(
+		'denies partial receipt for %s even with forged elevated locals',
+		async (actor) => {
+			const id = 'deny-' + actor;
+			invoice(id);
+			const before = state(id);
+			expect(await pay(actor, id, '1000', 'deny', true)).toMatchObject({ status: 403 });
+			expect(state(id)).toEqual(before);
+		}
+	);
+	it('denies signed out and cross-tenant without revealing invoice existence; allows own tenant', async () => {
+		invoice('foreign', true);
+		invoice('demo');
+		const before = state('foreign'),
+			demo = state('demo');
+		expect(await pay(null, 'foreign', '1000', 'x')).toMatchObject({ status: 401 });
+		expect(await pay('testuser', 'foreign', '1000', 'x')).toEqual(
+			await pay('testuser', 'absent', '1000', 'x')
+		);
+		expect(await pay('testuser', 'foreign', '1000', 'x')).toMatchObject({ status: 404 });
+		expect(await pay('foreign-admin', 'demo')).toMatchObject({ status: 404 });
+		expect(state('foreign')).toEqual(before);
+		expect(state('demo')).toEqual(demo);
+		expect(await pay('foreign-admin', 'foreign', '1000', 'own')).toMatchObject({ success: true });
+		expect(state('foreign')).toMatchObject({
+			invoice: { status: 'open' },
+			receipts: [{ amount_krw: 1000, academy_id: 'academy-foreign' }]
+		});
+		const data = await read('foreign-admin');
+		expect(data?.rows.map((r: { id: string }) => r.id)).toEqual(['foreign']);
+	});
+	it('rolls back receipt and invoice when SQLite write fails', async () => {
+		invoice('rollback');
+		const before = state('rollback');
+		db.exec(
+			"CREATE TRIGGER fixture_fail_receipt BEFORE INSERT ON payments WHEN NEW.invoice_id='rollback' BEGIN SELECT RAISE(ABORT,'fixture failure'); END"
+		);
+		try {
+			expect(await pay('testuser', 'rollback', '10000', 'fail')).toMatchObject({ status: 500 });
+			expect(state('rollback')).toEqual(before);
+		} finally {
+			db.exec('DROP TRIGGER fixture_fail_receipt');
+		}
+	});
+});
+
+describe('partial receipt aggregate and transaction boundaries', () => {
+	it('rejects key reuse for another invoice and excess after a partial receipt, including direct boundary', async () => {
+		invoice('key-first');
+		invoice('key-second');
+		expect(await pay('testuser', 'key-first', '3000', 'shared')).toMatchObject({ success: true });
+		const before = state('key-second');
+		expect(await pay('testuser', 'key-second', '3000', 'shared')).toMatchObject({ status: 409 });
+		expect(state('key-second')).toEqual(before);
+		const first = state('key-first');
+		expect(await pay('testuser', 'key-first', '7001', 'excess')).toMatchObject({ status: 400 });
+		expect(sim.simulationMarkInvoicePaid('key-first', 'teacher-demo', 100, 'direct')).toBe(
+			'forbidden'
+		);
+		expect(sim.simulationMarkInvoicePaid('key-first', 'testuser', Infinity, 'direct')).toBe(
+			'invalid'
+		);
+		expect(state('key-first')).toEqual(first);
+	});
+
+	it('rolls back an inserted receipt when final invoice update fails, then permits retry', async () => {
+		invoice('update-rollback');
+		expect(await pay('testuser', 'update-rollback', '3000', 'first')).toMatchObject({
+			success: true
+		});
+		const before = state('update-rollback');
+		db.exec(
+			"CREATE TRIGGER fixture_fail_update BEFORE UPDATE ON invoices WHEN OLD.id='update-rollback' BEGIN SELECT RAISE(ABORT,'fixture failure'); END"
+		);
+		try {
+			expect(await pay('testuser', 'update-rollback', '7000', 'last')).toMatchObject({
+				status: 500
+			});
+			expect(state('update-rollback')).toEqual(before);
+		} finally {
+			db.exec('DROP TRIGGER fixture_fail_update');
+		}
+		expect(await pay('testuser', 'update-rollback', '7000', 'last')).toMatchObject({
+			success: true
+		});
+		expect(state('update-rollback')).toMatchObject({
+			invoice: { status: 'paid' },
+			receipts: [{ amount_krw: 3000 }, { amount_krw: 7000 }]
+		});
+	});
+
+	it('counts outstanding invoices once and scopes payment page, dashboard, revenue and CSV to persisted tenant', async () => {
+		const month = formatSeoulYearMonth();
+		// Foreign fixture already has one 1000 receipt against a 10000 invoice.
+		expect(await pay('foreign-admin', 'foreign', '2000', 'second')).toMatchObject({
+			success: true
+		});
+		const page = await read('foreign-admin');
+		expect(page?.rows).toHaveLength(1);
+		expect(page?.rows[0]).toMatchObject({ receivedKrw: 3000, remainingKrw: 7000, status: 'open' });
+		expect(page?.matchingLines).toHaveLength(0);
+		expect(page?.recentPayments.map((r: { amountKrw: number }) => r.amountKrw).sort()).toEqual([
+			1000, 2000
+		]);
+		const actor = locals('foreign-admin');
+		const report = await reportLoad({
+			url: new URL('http://localhost/reports/course-revenue?month=' + month),
+			locals: actor
+		} as Parameters<typeof reportLoad>[0]);
+		expect(report?.rows).toMatchObject([
+			{
+				courseId: 'foreign-course',
+				paidCount: 2,
+				paidTotalKrw: 3000,
+				openCount: 1,
+				openTotalKrw: 7000
+			}
+		]);
+		const csv = await reportExport({
+			url: new URL('http://localhost/reports/course-revenue/export?month=' + month),
+			locals: actor
+		} as Parameters<typeof reportExport>[0]);
+		expect(csv.status).toBe(200);
+		const body = await csv.text();
+		expect(body).toContain('Foreign course,—,2,3000,1,7000');
+		expect(body).not.toContain('중등 수학');
+		expect(
+			await dashboardLoad({ locals: actor } as Parameters<typeof dashboardLoad>[0])
+		).toMatchObject({ openInvoiceCount: 1, openInvoiceTotalKrw: 7000 });
+		await expect(
+			reportLoad({
+				url: new URL('http://localhost/reports/course-revenue'),
+				locals: locals('unknown-user', true)
+			} as Parameters<typeof reportLoad>[0])
+		).rejects.toMatchObject({ status: 403 });
+		const denied = await reportExport({
+			url: new URL('http://localhost/reports/course-revenue/export'),
+			locals: locals('unknown-user', true)
+		} as Parameters<typeof reportExport>[0]);
+		expect(denied.status).toBe(403);
+	});
+});

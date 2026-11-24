@@ -20,7 +20,7 @@ import { Teacher } from '$lib/server/models/teacher';
 import type { Actions, PageServerLoad } from './$types';
 import type { AcademyRole } from '$lib/server/rbac';
 import { isSqliteSimulationMode } from '$lib/server/simulation-mode';
-import { simulationDashboard } from '$lib/simulation/sqlite';
+import { simulationDashboard, simulationUser } from '$lib/simulation/sqlite';
 
 const emptyStats = {
 	studentCount: 0,
@@ -42,7 +42,13 @@ export const load: PageServerLoad = async ({ locals }) => {
 		return emptyStats;
 	}
 	if (isSqliteSimulationMode()) {
-		return simulationDashboard('academy-demo');
+		const actor = simulationUser(locals.user?.id ?? '');
+		if (!actor || !['academy_admin', 'office', 'super_admin', 'teacher'].includes(actor.role))
+			return emptyStats;
+		const stats = simulationDashboard(actor.academyId);
+		return actor.role === 'teacher'
+			? { ...stats, openInvoiceCount: 0, openInvoiceTotalKrw: 0 }
+			: stats;
 	}
 
 	try {

@@ -1,4 +1,4 @@
-import { fail, redirect } from '@sveltejs/kit';
+import { error, fail, redirect } from '@sveltejs/kit';
 import { withAcademyScope } from '$lib/server/academy-scope';
 import {
 	formatSeoulDateString,
@@ -40,6 +40,7 @@ import { isSqliteSimulationMode } from '$lib/server/simulation-mode';
 import {
 	simulationCreateDeposit,
 	simulationCreateInvoice,
+	simulationFinanceActor,
 	simulationMarkInvoicePaid,
 	simulationPaymentsData
 } from '$lib/simulation/sqlite';
@@ -180,7 +181,9 @@ export const load: PageServerLoad = async ({ url, locals }) => {
 	ensureFinanceAccess(locals);
 	const statusFilter = url.searchParams.get('status')?.trim() ?? '';
 	if (isSqliteSimulationMode()) {
-		const simulation = simulationPaymentsData(statusFilter);
+		const actor = simulationFinanceActor(locals.user?.id ?? '');
+		if (!actor) error(403, '수납 권한이 없습니다.');
+		const simulation = simulationPaymentsData(statusFilter, actor.academyId);
 		return {
 			...simulation,
 			statusFilter,
@@ -401,7 +404,9 @@ export const actions: Actions = {
 		const amount = parseAmount(String(data.get('amountKrw') ?? ''));
 		if (isSqliteSimulationMode()) {
 			if ('error' in amount) return fail(400, { error: amount.error });
-			if (!simulationCreateInvoice(enrollmentId, amount.value))
+			const actor = simulationFinanceActor(locals.user?.id ?? '');
+			if (!actor) return fail(403, { error: '수납 권한이 없습니다.' });
+			if (!simulationCreateInvoice(enrollmentId, amount.value, actor.academyId))
 				return fail(400, { error: '선택한 수강이 없습니다.' });
 			return { success: true as const };
 		}
@@ -442,11 +447,37 @@ export const actions: Actions = {
 		const uid = locals.user?.id;
 		if (isSqliteSimulationMode()) {
 			if (!uid) return fail(401, { error: '로그인이 필요합니다.' });
-			const result = simulationMarkInvoicePaid(id, uid);
-			if (result === 'missing') return fail(404, { error: '청구를 찾지 못했습니다.' });
-			if (result === 'paid') return fail(400, { error: '이미 처리된 청구입니다.' });
-			return { success: true as const };
+			const raw = data.get('amountKrw');
+			const key = data.get('requestId');
+			if (
+				data.getAll('amountKrw').length > 1 ||
+				data.getAll('requestId').length > 1 ||
+				data.getAll('id').length !== 1 ||
+				typeof data.get('id') !== 'string' ||
+				(raw !== null && (typeof raw !== 'string' || !/^[0-9]+$/.test(raw))) ||
+				(key !== null && typeof key !== 'string')
+			)
+				return fail(400, { error: '수납 입력이 올바르지 않습니다.' });
+			try {
+				const result = simulationMarkInvoicePaid(
+					id,
+					uid,
+					raw === null ? undefined : Number(raw),
+					key ?? undefined
+				);
+				if (result === 'forbidden') return fail(403, { error: '수납 권한이 없습니다.' });
+				if (result === 'missing') return fail(404, { error: '청구를 찾지 못했습니다.' });
+				if (result === 'paid') return fail(400, { error: '이미 처리된 청구입니다.' });
+				if (result === 'invalid')
+					return fail(400, { error: '수납 금액 또는 요청이 올바르지 않습니다.' });
+				if (result === 'conflict') return fail(409, { error: '이미 사용한 수납 요청입니다.' });
+				return { success: true as const };
+			} catch {
+				return fail(500, { error: '수납 기록 저장에 실패했습니다. 다시 시도하세요.' });
+			}
 		}
+		if (data.has('amountKrw') || data.has('requestId'))
+			return fail(400, { error: '부분 수납은 SQLite 시뮬레이션에서만 지원합니다.' });
 		if (!uid) return fail(401, { error: '로그인이 필요합니다.' });
 		let academyId;
 		try {
@@ -514,10 +545,13 @@ export const actions: Actions = {
 			const depositedAt = String(data.get('depositedAt') ?? '').trim();
 			if (!isYmdSeoulCalendarDate(depositedAt))
 				return fail(400, { error: '입금일이 올바르지 않습니다.' });
+			const actor = simulationFinanceActor(locals.user?.id ?? '');
+			if (!actor) return fail(403, { error: '수납 권한이 없습니다.' });
 			simulationCreateDeposit(
 				amount.value,
 				`${depositedAt}T12:00:00+09:00`,
-				String(data.get('memo') ?? '').trim()
+				String(data.get('memo') ?? '').trim(),
+				actor.academyId
 			);
 			return { success: true as const };
 		}

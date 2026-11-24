@@ -1,5 +1,5 @@
 import { mkdirSync } from 'node:fs';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { dirname, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
@@ -277,7 +277,7 @@ export function simulationDashboard(academyId: string) {
 		)?.count ?? 0;
 	const invoice = db
 		.prepare(
-			"SELECT COUNT(*) AS count, COALESCE(SUM(amount_krw), 0) AS total FROM invoices WHERE academy_id = ? AND status = 'open'"
+			"SELECT COUNT(*) AS count, COALESCE(SUM(MAX(0,amount_krw - COALESCE((SELECT SUM(p.amount_krw) FROM payments p WHERE p.academy_id = invoices.academy_id AND p.invoice_id = invoices.id),0))), 0) AS total FROM invoices WHERE academy_id = ? AND status = 'open'"
 		)
 		.get(academyId) as { count: number; total: number };
 	return {
@@ -884,21 +884,23 @@ export function simulationConvertLead(id: string): string | null {
 	return studentId;
 }
 
-export function simulationPaymentsData(statusFilter = '') {
+export function simulationPaymentsData(statusFilter = '', academyId = 'academy-demo') {
 	ensureSimulationSeed();
 	const db = getDatabase();
 	const enrollments = db
 		.prepare(
-			`SELECT e.id, s.name || ' · ' || c.name AS label FROM enrollments e JOIN students s ON s.id = e.student_id JOIN courses c ON c.id = e.course_id WHERE e.academy_id = ? ORDER BY label`
+			`SELECT e.id, s.name || ' · ' || c.name AS label FROM enrollments e JOIN students s ON s.id = e.student_id AND s.academy_id = e.academy_id JOIN courses c ON c.id = e.course_id AND c.academy_id = e.academy_id WHERE e.academy_id = ? ORDER BY label`
 		)
-		.all('academy-demo') as Array<{ id: string; label: string }>;
+		.all(academyId) as Array<{ id: string; label: string }>;
 	const rows = db
 		.prepare(
-			`SELECT i.id, i.amount_krw AS amountKrw, i.status, i.student_id AS studentId, s.name AS studentName, c.name AS courseName, '수강료' AS description, date('now') AS dueDate, NULL AS paidAt FROM invoices i JOIN students s ON s.id = i.student_id LEFT JOIN enrollments e ON e.id = i.enrollment_id LEFT JOIN courses c ON c.id = e.course_id WHERE i.academy_id = ? AND (? = '' OR i.status = ?) ORDER BY i.id DESC`
+			`SELECT i.id, i.amount_krw AS amountKrw, i.status, i.student_id AS studentId, s.name AS studentName, c.name AS courseName, '수강료' AS description, date('now') AS dueDate, CASE WHEN i.status = 'paid' THEN totals.lastPaidAt ELSE NULL END AS paidAt, COALESCE(totals.received,0) AS receivedKrw, CASE WHEN i.status = 'paid' THEN 0 ELSE MAX(0,i.amount_krw - COALESCE(totals.received,0)) END AS remainingKrw FROM invoices i JOIN students s ON s.id = i.student_id AND s.academy_id = i.academy_id LEFT JOIN enrollments e ON e.id = i.enrollment_id AND e.academy_id = i.academy_id LEFT JOIN courses c ON c.id = e.course_id AND c.academy_id = i.academy_id LEFT JOIN (SELECT academy_id, invoice_id, SUM(amount_krw) AS received, MAX(paid_at) AS lastPaidAt FROM payments GROUP BY academy_id,invoice_id) totals ON totals.academy_id = i.academy_id AND totals.invoice_id = i.id WHERE i.academy_id = ? AND (? = '' OR i.status = ?) ORDER BY i.id DESC`
 		)
-		.all('academy-demo', statusFilter, statusFilter) as Array<{
+		.all(academyId, statusFilter, statusFilter) as Array<{
 		id: string;
 		amountKrw: number;
+		receivedKrw: number;
+		remainingKrw: number;
 		status: 'open' | 'paid';
 		studentId: string;
 		studentName: string;
@@ -907,12 +909,12 @@ export function simulationPaymentsData(statusFilter = '') {
 		dueDate: string;
 		paidAt: string | null;
 	}>;
-	const matchingLines = rows.filter((r) => r.status === 'open');
+	const matchingLines = rows.filter((r) => r.status === 'open' && r.receivedKrw === 0);
 	const pendingDeposits = db
 		.prepare(
 			'SELECT id, amount_krw AS amountKrw, deposited_at AS depositedAt, memo, external_ref AS externalRef FROM deposits WHERE academy_id = ? AND status = ? ORDER BY deposited_at DESC'
 		)
-		.all('academy-demo', 'unmatched') as Array<{
+		.all(academyId, 'unmatched') as Array<{
 		id: string;
 		amountKrw: number;
 		depositedAt: string;
@@ -921,9 +923,9 @@ export function simulationPaymentsData(statusFilter = '') {
 	}>;
 	const recentPayments = db
 		.prepare(
-			`SELECT p.id, p.amount_krw AS amountKrw, p.method, p.paid_at AS paidAt, p.recorded_by_user_id AS recordedByUserId, s.name AS studentName, c.name AS courseName, '수강료' AS description, NULL AS externalRef FROM payments p JOIN invoices i ON i.id = p.invoice_id JOIN students s ON s.id = i.student_id LEFT JOIN enrollments e ON e.id = i.enrollment_id LEFT JOIN courses c ON c.id = e.course_id WHERE p.academy_id = ? ORDER BY p.paid_at DESC`
+			`SELECT p.id, p.amount_krw AS amountKrw, p.method, p.paid_at AS paidAt, p.recorded_by_user_id AS recordedByUserId, s.name AS studentName, c.name AS courseName, '수강료' AS description, NULL AS externalRef FROM payments p JOIN invoices i ON i.id = p.invoice_id AND i.academy_id = p.academy_id JOIN students s ON s.id = i.student_id AND s.academy_id = i.academy_id LEFT JOIN enrollments e ON e.id = i.enrollment_id AND e.academy_id = i.academy_id LEFT JOIN courses c ON c.id = e.course_id AND c.academy_id = i.academy_id WHERE p.academy_id = ? ORDER BY p.paid_at DESC`
 		)
-		.all('academy-demo') as Array<{
+		.all(academyId) as Array<{
 		id: string;
 		amountKrw: number;
 		method: string;
@@ -950,7 +952,8 @@ export type SimulationCourseRevenueRow = {
 export function simulationCourseRevenueData(
 	month: string,
 	role: SimulationRole,
-	linkedTeacherId: string | null
+	linkedTeacherId: string | null,
+	academyId = 'academy-demo'
 ): { rows: SimulationCourseRevenueRow[]; scopeWarning: string | null } {
 	ensureSimulationSeed();
 	if (role === 'teacher' && !linkedTeacherId) {
@@ -962,19 +965,19 @@ export function simulationCourseRevenueData(
 	}
 	const db = getDatabase();
 	const teacherClause = role === 'teacher' ? ' AND c.teacher_id = ?' : '';
-	const params = role === 'teacher' ? ['academy-demo', linkedTeacherId] : ['academy-demo'];
+	const params = role === 'teacher' ? [academyId, linkedTeacherId] : [academyId];
 	const rows = db
 		.prepare(
 			`SELECT c.id AS courseId, c.name AS courseName, COALESCE(t.name, '—') AS teacherName,
-					COALESCE(SUM(CASE WHEN p.id IS NOT NULL AND substr(p.paid_at, 1, 7) = ? THEN 1 ELSE 0 END), 0) AS paidCount,
-					COALESCE(SUM(CASE WHEN p.id IS NOT NULL AND substr(p.paid_at, 1, 7) = ? THEN p.amount_krw ELSE 0 END), 0) AS paidTotalKrw,
+					COALESCE(SUM(COALESCE(p.monthCount,0)), 0) AS paidCount,
+					COALESCE(SUM(COALESCE(p.monthTotal,0)), 0) AS paidTotalKrw,
 					COALESCE(SUM(CASE WHEN i.status = 'open' THEN 1 ELSE 0 END), 0) AS openCount,
-					COALESCE(SUM(CASE WHEN i.status = 'open' THEN i.amount_krw ELSE 0 END), 0) AS openTotalKrw
+					COALESCE(SUM(CASE WHEN i.status = 'open' THEN MAX(0,i.amount_krw - COALESCE(p.received,0)) ELSE 0 END), 0) AS openTotalKrw
 			 FROM courses c
-			 LEFT JOIN teachers t ON t.id = c.teacher_id
+			 LEFT JOIN teachers t ON t.id = c.teacher_id AND t.academy_id = c.academy_id
 			 LEFT JOIN enrollments e ON e.course_id = c.id AND e.academy_id = c.academy_id
 				 LEFT JOIN invoices i ON i.enrollment_id = e.id AND i.academy_id = c.academy_id
-			 LEFT JOIN payments p ON p.invoice_id = i.id AND p.academy_id = c.academy_id
+			 LEFT JOIN (SELECT invoice_id, academy_id, SUM(amount_krw) AS received, SUM(CASE WHEN strftime('%Y-%m',paid_at,'+9 hours') = ? THEN 1 ELSE 0 END) AS monthCount, SUM(CASE WHEN strftime('%Y-%m',paid_at,'+9 hours') = ? THEN amount_krw ELSE 0 END) AS monthTotal FROM payments GROUP BY academy_id,invoice_id) p ON p.invoice_id = i.id AND p.academy_id = c.academy_id
 			 WHERE c.academy_id = ?${teacherClause}
 			 GROUP BY c.id, c.name, t.name
 			 HAVING paidCount > 0 OR openCount > 0
@@ -984,18 +987,22 @@ export function simulationCourseRevenueData(
 	return { rows, scopeWarning: null };
 }
 
-export function simulationCreateInvoice(enrollmentId: string, amountKrw: number): boolean {
+export function simulationCreateInvoice(
+	enrollmentId: string,
+	amountKrw: number,
+	academyId = 'academy-demo'
+): boolean {
 	ensureSimulationSeed();
 	const db = getDatabase();
 	const enrollment = db
 		.prepare('SELECT id, student_id AS studentId FROM enrollments WHERE academy_id = ? AND id = ?')
-		.get('academy-demo', enrollmentId) as { id: string; studentId: string } | undefined;
+		.get(academyId, enrollmentId) as { id: string; studentId: string } | undefined;
 	if (!enrollment) return false;
 	db.prepare(
 		'INSERT INTO invoices (id, academy_id, enrollment_id, student_id, amount_krw, status) VALUES (?, ?, ?, ?, ?, ?)'
 	).run(
 		`invoice-${randomUUID()}`,
-		'academy-demo',
+		academyId,
 		enrollment.id,
 		enrollment.studentId,
 		amountKrw,
@@ -1004,44 +1011,125 @@ export function simulationCreateInvoice(enrollmentId: string, amountKrw: number)
 	return true;
 }
 
-export function simulationMarkInvoicePaid(id: string, userId: string): 'ok' | 'missing' | 'paid' {
-	ensureSimulationSeed();
+type ManualReceiptResult = 'ok' | 'missing' | 'paid' | 'forbidden' | 'invalid' | 'conflict';
+
+// Same deterministic active membership as simulationUser; never trust a submitted tenant or role.
+export function simulationFinanceActor(userId: string) {
+	if (!userId) return null;
+	const actor = getDatabase()
+		.prepare(
+			'SELECT m.academy_id AS academyId, m.role FROM users u JOIN memberships m ON m.user_id = u.id WHERE u.id = ? ORDER BY m.academy_id LIMIT 1'
+		)
+		.get(userId) as { academyId: string; role: SimulationRole } | undefined;
+	return actor && ['academy_admin', 'office', 'super_admin'].includes(actor.role) ? actor : null;
+}
+
+/** Omitted amount settles remaining balance. Explicit receipts require a stable request key. */
+export function simulationMarkInvoicePaid(
+	id: string,
+	userId: string,
+	amount?: number,
+	requestId?: string
+): ManualReceiptResult {
+	if (!userId || typeof userId !== 'string') return 'forbidden';
+	const explicit = amount !== undefined;
 	const db = getDatabase();
-	const invoice = db
-		.prepare('SELECT amount_krw AS amountKrw, status FROM invoices WHERE academy_id = ? AND id = ?')
-		.get('academy-demo', id) as { amountKrw: number; status: string } | undefined;
-	if (!invoice) return 'missing';
-	if (invoice.status === 'paid') return 'paid';
-	const now = new Date().toISOString();
-	db.prepare('UPDATE invoices SET status = ? WHERE academy_id = ? AND id = ?').run(
-		'paid',
-		'academy-demo',
-		id
-	);
-	db.prepare(
-		'INSERT INTO payments (id, academy_id, invoice_id, amount_krw, paid_at, method, recorded_by_user_id) VALUES (?, ?, ?, ?, ?, ?, ?)'
-	).run(`payment-${randomUUID()}`, 'academy-demo', id, invoice.amountKrw, now, 'manual', userId);
-	return 'ok';
+	db.exec('BEGIN IMMEDIATE');
+	try {
+		const record = (): ManualReceiptResult => {
+			const actor = simulationFinanceActor(userId);
+			if (!actor || (explicit && actor.role === 'super_admin')) return 'forbidden';
+			if (typeof id !== 'string' || !id) return 'missing';
+			if (
+				explicit &&
+				(!Number.isSafeInteger(amount) ||
+					amount! < 1 ||
+					amount! > 1_000_000_000 ||
+					typeof requestId !== 'string' ||
+					!/^[A-Za-z0-9_-]{1,128}$/.test(requestId))
+			)
+				return 'invalid';
+			if (!explicit && requestId !== undefined) return 'invalid';
+			const academyId = actor.academyId;
+			const invoice = db
+				.prepare(
+					'SELECT amount_krw AS amountKrw, status FROM invoices WHERE academy_id = ? AND id = ?'
+				)
+				.get(academyId, id) as { amountKrw: number; status: string } | undefined;
+			if (!invoice) return 'missing';
+			// Existing payment primary key is the durable unique request identity.
+			// Bind to actor and academy; compare invoice and amount before replay.
+			const paymentId = explicit
+				? 'payment-request-' +
+					createHash('sha256')
+						.update(JSON.stringify([academyId, userId, requestId]))
+						.digest('hex')
+				: 'payment-' + randomUUID();
+			if (explicit) {
+				const previous = db
+					.prepare(
+						'SELECT invoice_id AS invoiceId, amount_krw AS amountKrw FROM payments WHERE id = ? AND academy_id = ? AND recorded_by_user_id = ? AND method = ?'
+					)
+					.get(paymentId, academyId, userId, 'manual') as
+					| { invoiceId: string; amountKrw: number }
+					| undefined;
+				if (previous)
+					return previous.invoiceId === id && previous.amountKrw === amount ? 'ok' : 'conflict';
+			}
+			if (invoice.status === 'paid') return 'paid';
+			if (invoice.status !== 'open') return 'invalid';
+			const totals = db
+				.prepare(
+					`SELECT COALESCE(SUM(amount_krw),0) AS received,
+				COALESCE(SUM(CASE WHEN amount_krw <= 0 OR typeof(amount_krw) != 'integer' THEN 1 ELSE 0 END),0) AS invalid
+				FROM payments WHERE academy_id = ? AND invoice_id = ?`
+				)
+				.get(academyId, id) as { received: number; invalid: number };
+			const remaining = invoice.amountKrw - totals.received;
+			if (
+				totals.invalid ||
+				!Number.isSafeInteger(invoice.amountKrw) ||
+				!Number.isSafeInteger(totals.received) ||
+				totals.received < 0 ||
+				remaining <= 0
+			)
+				return 'invalid';
+			const receiptAmount = amount ?? remaining;
+			if (receiptAmount > remaining) return 'invalid';
+			db.prepare(
+				'INSERT INTO payments (id, academy_id, invoice_id, amount_krw, paid_at, method, recorded_by_user_id) VALUES (?, ?, ?, ?, ?, ?, ?)'
+			).run(paymentId, academyId, id, receiptAmount, new Date().toISOString(), 'manual', userId);
+			if (receiptAmount === remaining) {
+				const result = db
+					.prepare(
+						"UPDATE invoices SET status = 'paid' WHERE academy_id = ? AND id = ? AND status = 'open'"
+					)
+					.run(academyId, id);
+				if (result.changes !== 1) throw new Error('Invoice settlement failed');
+			}
+			return 'ok';
+		};
+		const result = record();
+		db.exec('COMMIT');
+		return result;
+	} catch (error) {
+		db.exec('ROLLBACK');
+		throw error;
+	}
 }
 
 export function simulationCreateDeposit(
 	amountKrw: number,
 	depositedAt: string,
-	memo: string
+	memo: string,
+	academyId = 'academy-demo'
 ): void {
 	ensureSimulationSeed();
 	getDatabase()
 		.prepare(
 			'INSERT INTO deposits (id, academy_id, amount_krw, deposited_at, memo, status) VALUES (?, ?, ?, ?, ?, ?)'
 		)
-		.run(
-			`deposit-${randomUUID()}`,
-			'academy-demo',
-			amountKrw,
-			depositedAt,
-			memo || null,
-			'unmatched'
-		);
+		.run(`deposit-${randomUUID()}`, academyId, amountKrw, depositedAt, memo || null, 'unmatched');
 }
 
 export function simulationAcademyMembersData(academyIdHex: string) {

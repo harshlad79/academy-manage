@@ -57,11 +57,14 @@ export const GET: RequestHandler = async ({ url, locals }) => {
 	let rows: CourseRevenueRow[];
 	try {
 		if (isSqliteSimulationMode()) {
-			const user = simulationUser(locals.user?.id ?? 'testuser');
+			const user = simulationUser(locals.user?.id ?? '');
+			if (!user || !['academy_admin', 'office', 'super_admin', 'teacher'].includes(user.role))
+				return new Response('리포트 접근 권한이 없습니다.', { status: 403 });
 			rows = simulationCourseRevenueData(
 				monthForFile,
-				user?.role ?? 'academy_admin',
-				user?.linkedTeacherId ?? null
+				user.role,
+				user.linkedTeacherId,
+				user.academyId
 			).rows as CourseRevenueRow[];
 		} else {
 			const { academyId } = await withAcademyScope();
