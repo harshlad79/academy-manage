@@ -18,11 +18,11 @@ test('conversion returns the existing student on retry', () => {
 	const id = sim.simulationConvertLead(lead.id);
 	expect(sim.simulationConvertLead(lead.id)).toBe(id);
 });
-test('portal announcements reflect published and deleted state', () => {
+test('portal does not disclose announcements without a targeted source', () => {
 	sim.simulationCreateAnnouncement('Published', 'Body', 'testuser');
-	expect(sim.simulationPortalData().announcements).toHaveLength(1);
+	expect(sim.simulationPortalData('parent-kim', 'academy-demo')?.announcements).toEqual([]);
 	sim.simulationDeleteAnnouncement(sim.simulationAnnouncements()[0].id);
-	expect(sim.simulationPortalData().announcements).toHaveLength(0);
+	expect(sim.simulationPortalData('parent-kim', 'academy-demo')?.announcements).toEqual([]);
 });
 test('invoice revenue belongs only to the purchased course', () => {
 	sim.simulationCreateCourse('academy-demo', 'Other course', 'teacher-demo');

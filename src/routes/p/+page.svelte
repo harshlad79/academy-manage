@@ -62,11 +62,13 @@
 
 <section class="max-w-3xl print:hidden">
 	<h1 class="text-2xl font-semibold text-gray-900">내 자녀</h1>
-	<p class="mt-2 text-sm">
-		<a href={resolve('/p/settings')} class="font-medium text-indigo-600 hover:text-indigo-800"
-			>연락처 · 알림 설정</a
-		>
-	</p>
+	{#if data.settingsSupported}
+		<p class="mt-2 text-sm">
+			<a href={resolve('/p/settings')} class="font-medium text-indigo-600 hover:text-indigo-800"
+				>연락처 · 알림 설정</a
+			>
+		</p>
+	{/if}
 	<p class="mt-2 text-sm text-gray-600">
 		연결된 학생·수강·미납 청구·납부 이력·최근 출결을 확인합니다. 수정은 학원 관리자에게 문의하세요.
 	</p>
@@ -175,7 +177,7 @@
 									<td class="px-3 py-2 text-gray-600">{line.courseName}</td>
 									<td class="px-3 py-2 text-gray-600">{line.description}</td>
 									<td class="px-3 py-2 font-medium text-gray-900">{won(line.amountKrw)}</td>
-									<td class="px-3 py-2 text-gray-600">{line.dueDate}</td>
+									<td class="px-3 py-2 text-gray-600">{line.dueDate ?? '—'}</td>
 								</tr>
 							{/each}
 						</tbody>
@@ -232,14 +234,16 @@
 										{row.note ?? '—'}
 									</td>
 									<td class="px-3 py-2 whitespace-nowrap">
-										<button
-											type="button"
-											class="text-sm font-medium text-indigo-600 hover:text-indigo-800"
-											aria-label={`${row.studentName} 납부 영수증 인쇄`}
-											onclick={() => printReceipt(row)}
-										>
-											영수증
-										</button>
+										{#if data.receiptPrintSupported}
+											<button
+												type="button"
+												class="text-sm font-medium text-indigo-600 hover:text-indigo-800"
+												aria-label={`${row.studentName} 납부 영수증 인쇄`}
+												onclick={() => printReceipt(row)}
+											>
+												영수증
+											</button>
+										{:else}—{/if}
 									</td>
 								</tr>
 							{/each}

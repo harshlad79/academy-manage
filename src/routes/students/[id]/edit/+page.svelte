@@ -151,8 +151,8 @@
 		</div>
 	{:else}
 		<p role="status" class="mt-6 text-sm text-gray-600">
-			SQLite 시뮬레이션에서는 이미 등록된 계정만 연결할 수 있습니다. 학부모 초대와 포털의 자녀 정보
-			조회는 아직 지원하지 않습니다.
+			SQLite 시뮬레이션에서는 이미 등록된 계정만 연결할 수 있습니다. 학부모 초대는 아직 지원하지
+			않습니다.
 		</p>
 	{/if}
 	{#if data.parentManagementSupported}

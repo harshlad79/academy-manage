@@ -1,3 +1,4 @@
+import { isSqliteSimulationMode } from '$lib/server/simulation-mode';
 import { error, fail, redirect } from '@sveltejs/kit';
 import { betterAuth } from 'better-auth';
 import { env } from '$env/dynamic/private';
@@ -52,6 +53,7 @@ async function saveProfile(
 }
 
 export const load: PageServerLoad = async ({ locals }) => {
+	if (isSqliteSimulationMode()) error(403, 'SQLite 학부모 설정은 지원하지 않습니다.');
 	if (!locals.user) error(401, '로그인이 필요합니다.');
 	if (locals.academyMembership?.role !== 'parent') {
 		error(403, '학부모 계정만 이용할 수 있습니다.');
@@ -88,6 +90,8 @@ export const load: PageServerLoad = async ({ locals }) => {
 
 export const actions: Actions = {
 	save: async ({ request, locals }) => {
+		if (isSqliteSimulationMode())
+			return fail(403, { error: 'SQLite 학부모 설정은 지원하지 않습니다.' });
 		if (locals.academyMembership?.role !== 'parent') {
 			return fail(403, { error: '학부모 계정만 저장할 수 있습니다.' });
 		}

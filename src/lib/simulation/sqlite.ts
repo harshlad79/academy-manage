@@ -1761,28 +1761,153 @@ export function simulationAcademyMembersData(academyIdHex: string) {
 	};
 }
 
-export function simulationPortalData() {
-	ensureSimulationSeed();
-	const announcements = simulationAnnouncements().map((row) => ({
-		id: row.id,
-		title: row.title,
-		body: row.body,
-		createdAt: row.createdAt
-	}));
-	return {
-		academyDisplayName: '시뮬레이션 학원',
-		academyOperationalStatus: 'active' as const,
-		parentPortalEnabled: true,
-		communicationsEnabled: true,
-		announcements,
-		students: [],
-		openInvoiceLines: [],
-		earliestOpenDueDate: null,
-		paymentHistory: [],
-		recentAttendance: [],
-		recentAttendanceCap: 48,
-		paymentHistoryCap: 40
-	};
+export function simulationPortalData(userId: string, academyId: string) {
+	if (!userId || !academyId) return null;
+	const db = getDatabase();
+	// A single read snapshot prevents a membership/link change between the related reads.
+	db.exec('BEGIN');
+	try {
+		const member = selectedSimulationMembership(userId, academyId);
+		if (member?.role !== 'parent') return null;
+		const flags = db
+			.prepare('SELECT parent_portal_enabled AS enabled FROM academy_flags WHERE academy_id=?')
+			.get(academyId) as { enabled: number } | undefined;
+		const parentPortalEnabled = flags?.enabled !== 0;
+		const academyOperationalStatus =
+			member.status === 'inactive'
+				? ('inactive' as const)
+				: member.status === 'trial' &&
+					  member.trialEndsAt !== null &&
+					  (!Number.isFinite(Date.parse(member.trialEndsAt)) ||
+							Date.parse(member.trialEndsAt) < Date.now())
+					? ('trial_locked' as const)
+					: ('active' as const);
+		// No targeted announcement or persisted due-date source exists in SQLite.
+		const scope = `WITH linked AS (
+			SELECT s.id,s.name,s.grade,s.academy_id FROM parent_student_links l
+			JOIN students s ON s.id=l.student_id AND s.academy_id=l.academy_id
+			JOIN memberships m ON m.user_id=l.parent_user_id AND m.academy_id=l.academy_id AND m.role='parent'
+			JOIN users u ON u.id=m.user_id
+			WHERE l.academy_id=? AND l.parent_user_id=?
+		), scoped_enrollments AS (
+			SELECT e.id,e.academy_id,e.student_id,s.name AS studentName,c.name AS courseName
+			FROM enrollments e JOIN linked s ON s.id=e.student_id AND s.academy_id=e.academy_id
+			JOIN courses c ON c.id=e.course_id AND c.academy_id=e.academy_id
+		), scoped_invoices AS (
+			SELECT i.id,i.academy_id,i.amount_krw,i.status,e.studentName,e.courseName
+			FROM invoices i JOIN scoped_enrollments e ON e.id=i.enrollment_id
+			AND e.academy_id=i.academy_id AND e.student_id=i.student_id
+			WHERE i.status IN ('open','paid')
+		), scoped_payments AS (
+			SELECT p.id,p.invoice_id,p.academy_id,p.amount_krw,p.paid_at,p.method,i.studentName,i.courseName
+			FROM payments p JOIN scoped_invoices i ON i.id=p.invoice_id AND i.academy_id=p.academy_id
+			WHERE p.amount_krw>0 AND p.method IN ('manual','bank_import')
+		) `;
+		const rows = parentPortalEnabled
+			? (db
+					.prepare(scope + 'SELECT id,name,grade FROM linked ORDER BY name,id')
+					.all(academyId, userId) as Array<{ id: string; name: string; grade: string | null }>)
+			: [];
+		const enrollments = parentPortalEnabled
+			? (db
+					.prepare(
+						scope +
+							'SELECT id,student_id AS studentId,courseName FROM scoped_enrollments ORDER BY id'
+					)
+					.all(academyId, userId) as Array<{ id: string; studentId: string; courseName: string }>)
+			: [];
+		const students = rows.map((s) => ({
+			...s,
+			enrollments: enrollments
+				.filter((e) => e.studentId === s.id)
+				.map(({ id, courseName }) => ({ id, courseName }))
+		}));
+		const openInvoiceLines = parentPortalEnabled
+			? (db
+					.prepare(
+						scope +
+							`SELECT i.id,i.studentName,i.courseName,'수강료' AS description,
+			MAX(0,i.amount_krw-COALESCE((SELECT SUM(p.amount_krw) FROM scoped_payments p WHERE p.invoice_id=i.id AND p.academy_id=i.academy_id),0)) AS amountKrw,
+			NULL AS dueDate FROM scoped_invoices i WHERE i.status='open' ORDER BY i.id`
+					)
+					.all(academyId, userId) as Array<{
+					id: string;
+					studentName: string;
+					courseName: string;
+					description: string;
+					amountKrw: number;
+					dueDate: null;
+				}>)
+			: [];
+		const paymentHistoryCap = 40;
+		const recentAttendanceCap = 48;
+		const paymentRows = parentPortalEnabled
+			? (db
+					.prepare(
+						scope +
+							`SELECT id,studentName,courseName,'수강료' AS description,
+			amount_krw AS amountKrw,paid_at AS paidAt,method,NULL AS note,NULL AS externalRef
+			FROM scoped_payments WHERE julianday(paid_at) IS NOT NULL ORDER BY paid_at DESC,id LIMIT ?`
+					)
+					.all(academyId, userId, paymentHistoryCap) as Array<{
+					id: string;
+					studentName: string;
+					courseName: string;
+					description: string;
+					amountKrw: number;
+					paidAt: string;
+					method: 'manual' | 'bank_import';
+					note: null;
+					externalRef: null;
+				}>)
+			: [];
+		const paymentHistory = paymentRows.map(({ paidAt, ...row }) => ({
+			...row,
+			paidAtLabel: new Intl.DateTimeFormat('ko-KR', {
+				timeZone: 'Asia/Seoul',
+				year: 'numeric',
+				month: '2-digit',
+				day: '2-digit',
+				hour: '2-digit',
+				minute: '2-digit',
+				hour12: false
+			}).format(new Date(paidAt))
+		}));
+		const recentAttendance = parentPortalEnabled
+			? (db
+					.prepare(
+						scope +
+							`SELECT a.enrollment_id || ':' || a.session_date AS id,a.session_date AS sessionDate,a.status,e.studentName,e.courseName
+			FROM attendance a JOIN scoped_enrollments e ON e.id=a.enrollment_id
+			WHERE a.status IN ('present','late','absent') ORDER BY a.session_date DESC,e.id LIMIT ?`
+					)
+					.all(academyId, userId, recentAttendanceCap) as Array<{
+					id: string;
+					sessionDate: string;
+					status: AttendanceStatus;
+					studentName: string;
+					courseName: string;
+				}>)
+			: [];
+		return {
+			academyDisplayName: member.academyName,
+			academyOperationalStatus,
+			parentPortalEnabled,
+			communicationsEnabled: false,
+			announcements: [] as Array<{ id: string; title: string; body: string; createdAt: string }>,
+			students,
+			openInvoiceLines,
+			earliestOpenDueDate: null,
+			paymentHistory,
+			recentAttendance,
+			recentAttendanceCap,
+			paymentHistoryCap,
+			settingsSupported: false,
+			receiptPrintSupported: false
+		};
+	} finally {
+		db.exec('ROLLBACK');
+	}
 }
 
 export function simulationAcademiesData() {

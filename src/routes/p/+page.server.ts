@@ -44,12 +44,18 @@ function formatPaidAtSeoul(d: Date): string {
 	}).format(d);
 }
 
-export const load: PageServerLoad = async ({ locals }) => {
+export const load: PageServerLoad = async ({ locals, setHeaders }) => {
 	if (!locals.user) error(401, '로그인이 필요합니다.');
 	if (locals.academyMembership?.role !== 'parent') {
 		error(403, '학부모 계정만 이 페이지를 볼 수 있습니다.');
 	}
-	if (isSqliteSimulationMode()) return simulationPortalData();
+	if (isSqliteSimulationMode()) {
+		if (!locals.simulationAcademyId) error(403, '학부모 포털 접근 권한이 없습니다.');
+		const data = simulationPortalData(locals.user.id, locals.simulationAcademyId);
+		if (!data) error(403, '학부모 포털 접근 권한이 없습니다.');
+		setHeaders({ 'cache-control': 'private, no-store' });
+		return data;
+	}
 
 	const uid = locals.user.id;
 
@@ -73,7 +79,9 @@ export const load: PageServerLoad = async ({ locals }) => {
 				paymentHistory: [],
 				recentAttendance: [],
 				recentAttendanceCap: RECENT_ATTENDANCE_CAP,
-				paymentHistoryCap: PAYMENT_HISTORY_CAP
+				paymentHistoryCap: PAYMENT_HISTORY_CAP,
+				settingsSupported: true,
+				receiptPrintSupported: true
 			};
 		}
 		const links = await ParentStudentLink.find({ academyId, parentUserId: uid })
@@ -263,7 +271,9 @@ export const load: PageServerLoad = async ({ locals }) => {
 			paymentHistory,
 			recentAttendance,
 			recentAttendanceCap: RECENT_ATTENDANCE_CAP,
-			paymentHistoryCap: PAYMENT_HISTORY_CAP
+			paymentHistoryCap: PAYMENT_HISTORY_CAP,
+			settingsSupported: true,
+			receiptPrintSupported: true
 		};
 	} catch (e) {
 		console.error('[portal /p load]', e);
