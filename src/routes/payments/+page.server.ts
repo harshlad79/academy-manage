@@ -42,6 +42,8 @@ import {
 	simulationCreateDeposit,
 	simulationCreateInvoice,
 	simulationFinanceActor,
+	simulationReceiptScope,
+	simulationReceiptStatus,
 	simulationMarkInvoicePaid,
 	simulationPaymentsData
 } from '$lib/simulation/sqlite';
@@ -185,16 +187,20 @@ export const load: PageServerLoad = async ({ url, locals }) => {
 		const actor = simulationFinanceActor(locals.user?.id ?? '');
 		if (!actor) error(403, '수납 권한이 없습니다.');
 		const simulation = simulationPaymentsData(statusFilter, actor.academyId);
+		const partialReceiptScope =
+			actor.role === 'academy_admin' || actor.role === 'office'
+				? simulationReceiptScope(locals.user!.id, actor.academyId)
+				: null;
 		return {
 			...simulation,
-			partialReceiptKeys:
-				actor.role === 'academy_admin' || actor.role === 'office'
-					? Object.fromEntries(
-							simulation.rows
-								.filter((row) => row.status === 'open' && row.remainingKrw > 0)
-								.map((row) => [row.id, randomUUID()])
-						)
-					: null,
+			partialReceiptScope,
+			partialReceiptKeys: partialReceiptScope
+				? Object.fromEntries(
+						simulation.rows
+							.filter((row) => row.status === 'open' && row.remainingKrw > 0)
+							.map((row) => [row.id, partialReceiptScope + '_' + randomUUID()])
+					)
+				: null,
 			statusFilter,
 			defaultDueDate: formatSeoulDateString(),
 			dbError: null as string | null,
@@ -309,6 +315,7 @@ export const load: PageServerLoad = async ({ url, locals }) => {
 			: [];
 		return {
 			rows,
+			partialReceiptScope: null,
 			partialReceiptKeys: null,
 			matchingLines,
 			pendingDeposits,
@@ -331,6 +338,7 @@ export const load: PageServerLoad = async ({ url, locals }) => {
 		const defaultMonthCatch = formatSeoulYearMonth();
 		return {
 			rows: [] as PaymentsInvoiceRow[],
+			partialReceiptScope: null,
 			partialReceiptKeys: null,
 			matchingLines: [] as PaymentsInvoiceRow[],
 			pendingDeposits: [] as {
@@ -450,6 +458,37 @@ export const actions: Actions = {
 		return { success: true as const };
 	},
 
+	reconcileReceipt: async ({ request, locals }) => {
+		const rg = gateFinanceAction(locals);
+		if (!rg.ok) return failFromGate(rg);
+		if (!isSqliteSimulationMode() || !locals.user?.id)
+			return fail(403, { error: '수납 확인 권한이 없습니다.' });
+		const data = await request.formData();
+		const id = data.get('id'),
+			amount = data.get('amountKrw'),
+			key = data.get('requestId'),
+			scope = data.get('scope');
+		if (
+			['id', 'amountKrw', 'requestId', 'scope'].some((name) => data.getAll(name).length !== 1) ||
+			typeof id !== 'string' ||
+			typeof amount !== 'string' ||
+			!/^[0-9]{1,10}$/.test(amount) ||
+			typeof key !== 'string' ||
+			typeof scope !== 'string' ||
+			!/^[a-f0-9]{64}$/.test(scope)
+		)
+			return fail(400, { error: '수납 확인 요청이 올바르지 않습니다.' });
+		try {
+			const receiptStatus = simulationReceiptStatus(locals.user.id, scope, id, Number(amount), key);
+			if (receiptStatus === 'forbidden') return fail(403, { error: '수납 확인 권한이 없습니다.' });
+			if (receiptStatus === 'invalid')
+				return fail(400, { error: '수납 확인 요청이 올바르지 않습니다.' });
+			return { receiptStatus };
+		} catch {
+			return fail(503, { error: '수납 상태를 확인하지 못했습니다.' });
+		}
+	},
+
 	markPaid: async ({ request, locals }) => {
 		const rg = gateFinanceAction(locals);
 		if (!rg.ok) return failFromGate(rg);
@@ -460,6 +499,7 @@ export const actions: Actions = {
 			if (!uid) return fail(401, { error: '로그인이 필요합니다.' });
 			const raw = data.get('amountKrw');
 			const key = data.get('requestId');
+			const recoveryScope = data.get('scope');
 			// Echo only bounded submitted values, never a lookup result. The page renders
 			// a retry only for a currently visible, authorized open invoice.
 			const retry =
@@ -477,6 +517,9 @@ export const actions: Actions = {
 			if (
 				data.getAll('amountKrw').length > 1 ||
 				data.getAll('requestId').length > 1 ||
+				data.getAll('scope').length > 1 ||
+				(recoveryScope !== null &&
+					(typeof recoveryScope !== 'string' || !/^[a-f0-9]{64}$/.test(recoveryScope))) ||
 				data.getAll('id').length !== 1 ||
 				typeof data.get('id') !== 'string' ||
 				(raw !== null && (typeof raw !== 'string' || !/^[0-9]+$/.test(raw))) ||
@@ -488,7 +531,8 @@ export const actions: Actions = {
 					id,
 					uid,
 					raw === null ? undefined : Number(raw),
-					key ?? undefined
+					key ?? undefined,
+					recoveryScope ?? undefined
 				);
 				if (result === 'forbidden') return fail(403, { error: '수납 권한이 없습니다.' });
 				if (result === 'missing') return fail(404, { error: '청구를 찾지 못했습니다.' });
@@ -508,7 +552,7 @@ export const actions: Actions = {
 				});
 			}
 		}
-		if (data.has('amountKrw') || data.has('requestId'))
+		if (data.has('amountKrw') || data.has('requestId') || data.has('scope'))
 			return fail(400, { error: '부분 수납은 SQLite 시뮬레이션에서만 지원합니다.' });
 		if (!uid) return fail(401, { error: '로그인이 필요합니다.' });
 		let academyId;

@@ -7,6 +7,14 @@ import { render } from 'svelte/server';
 import * as sim from '$lib/simulation/sqlite';
 import { actions, load } from '../../routes/payments/+page.server';
 import Page from '../../routes/payments/+page.svelte';
+import {
+	readReceiptIntent,
+	saveReceiptIntent,
+	clearReceiptIntent,
+	receiptIntentBody,
+	reconcileReceiptIntent,
+	type ReceiptIntent
+} from '$lib/manual-receipt-recovery';
 
 const mode = vi.hoisted(() => ({ sqlite: true }));
 vi.mock('$lib/server/simulation-mode', () => ({ isSqliteSimulationMode: () => mode.sqlite }));
@@ -192,5 +200,199 @@ describe('staff partial receipt UI / actual SQLite action', () => {
 		} finally {
 			mode.sqlite = true;
 		}
+	});
+});
+
+describe('reload recovery of an uncertain manual receipt', () => {
+	function storage() {
+		const values = new Map<string, string>();
+		return {
+			getItem: (k: string) => values.get(k) ?? null,
+			setItem: (k: string, v: string) => {
+				values.set(k, v);
+			},
+			removeItem: (k: string) => {
+				values.delete(k);
+			},
+			values
+		};
+	}
+	function newInvoice(id: string) {
+		db.prepare(
+			"INSERT INTO invoices (id,academy_id,enrollment_id,student_id,amount_krw,status) VALUES (?,'academy-demo','enrollment-1','student-1',10000,'open')"
+		).run(id);
+	}
+	async function reloadData(actor = 'testuser') {
+		return await load({
+			url: new URL('http://localhost/payments?status=open'),
+			locals: locals(actor)
+		} as Parameters<typeof load>[0]);
+	}
+	async function recover(
+		record: { id: string; amountKrw: number; requestId: string; scope: string },
+		actor = 'testuser'
+	) {
+		expect(actions.reconcileReceipt, 'read-only recovery action').toBeTypeOf('function');
+		const action = actions.reconcileReceipt!;
+		return await action({
+			request: new Request('http://localhost/payments?/reconcileReceipt', {
+				method: 'POST',
+				body: new URLSearchParams({
+					id: record.id,
+					amountKrw: String(record.amountKrw),
+					requestId: record.requestId,
+					scope: record.scope
+				})
+			}),
+			locals: locals(actor)
+		} as Parameters<typeof action>[0]);
+	}
+	it('recovers a committed final receipt after discarded response and reload, without another write', async () => {
+		newInvoice('reload-committed');
+		const first = await reloadData();
+		const token = key(await page(), 'reload-committed');
+		const saved = storage();
+		const scope = first!.partialReceiptScope!;
+		const record = { id: 'reload-committed', amountKrw: 10000, requestId: token, scope };
+		saveReceiptIntent(saved, record);
+		const action = actions.markPaid!;
+		await action({
+			request: new Request('http://localhost/payments?/markPaid', {
+				method: 'POST',
+				body: receiptIntentBody(record)
+			}),
+			locals: locals('testuser')
+		} as Parameters<typeof action>[0]); // client deliberately discards response
+		expect(receipts('reload-committed')).toEqual([{ amount_krw: 10000 }]);
+		const after = await reloadData();
+		expect(after?.rows.some((r: { id: string }) => r.id === 'reload-committed')).toBe(false);
+		expect(first?.partialReceiptScope).toMatch(/^[a-f0-9]{64}$/);
+		expect(after?.partialReceiptScope).toBe(first?.partialReceiptScope);
+		const restored = readReceiptIntent(saved, after!.partialReceiptScope!)!;
+		expect(restored).toEqual(record);
+		expect(
+			await reconcileReceiptIntent(restored, async (body) => {
+				expect(body.toString()).toBe(receiptIntentBody(record).toString());
+				return recover(restored);
+			})
+		).toBe('completed');
+		clearReceiptIntent(saved, restored);
+		expect(readReceiptIntent(saved, scope)).toBeNull();
+		expect(receipts('reload-committed')).toEqual([{ amount_krw: 10000 }]);
+	});
+	it('recovers a request never committed, retries the identical key, and resolves without duplicate', async () => {
+		newInvoice('reload-not-sent');
+		const first = await reloadData();
+		const token = key(await page(), 'reload-not-sent');
+		const saved = storage();
+		const record = {
+			id: 'reload-not-sent',
+			amountKrw: 3000,
+			requestId: token,
+			scope: first!.partialReceiptScope!
+		};
+		saveReceiptIntent(saved, record);
+		expect(receipts('reload-not-sent')).toEqual([]);
+		const after = await reloadData();
+		const differentKey = key(await page(), 'reload-not-sent');
+		expect(differentKey).not.toBe(token);
+		expect(first?.partialReceiptScope).toMatch(/^[a-f0-9]{64}$/);
+		expect(after?.partialReceiptScope).toBe(first?.partialReceiptScope);
+		const restored = readReceiptIntent(saved, after!.partialReceiptScope!)!;
+		expect(restored).toEqual(record);
+		expect(await reconcileReceiptIntent(restored, async () => recover(restored))).toBe('not-found');
+		expect(readReceiptIntent(saved, record.scope)).toEqual(record);
+		expect(() => saveReceiptIntent(saved, { ...record, requestId: differentKey })).toThrow();
+		expect(receipts('reload-not-sent')).toEqual([]);
+		const action = actions.markPaid!;
+		expect(
+			await action({
+				request: new Request('http://localhost/payments?/markPaid', {
+					method: 'POST',
+					body: receiptIntentBody(restored)
+				}),
+				locals: locals('testuser')
+			} as Parameters<typeof action>[0])
+		).toMatchObject({ success: true });
+		expect(await reconcileReceiptIntent(restored, async () => recover(restored))).toBe('completed');
+		clearReceiptIntent(saved, restored);
+		const fresh = { ...record, requestId: key(await page(), 'reload-not-sent'), amountKrw: 1000 };
+		expect(fresh.requestId).not.toBe(record.requestId);
+		saveReceiptIntent(saved, fresh);
+		expect(readReceiptIntent(saved, record.scope)).toEqual(fresh);
+		expect(await post(record.id, String(record.amountKrw), record.requestId)).toMatchObject({
+			success: true
+		});
+		expect(receipts('reload-not-sent')).toEqual([{ amount_krw: 3000 }]);
+		expect(
+			await action({
+				request: new Request('http://localhost/payments?/markPaid', {
+					method: 'POST',
+					body: receiptIntentBody(fresh)
+				}),
+				locals: locals('testuser')
+			} as Parameters<typeof action>[0])
+		).toMatchObject({ success: true });
+		expect(await recover(fresh)).toMatchObject({ receiptStatus: 'completed' });
+		expect(receipts('reload-not-sent')).toEqual([{ amount_krw: 3000 }, { amount_krw: 1000 }]);
+	});
+
+	it('fails closed on scope, corruption, conflicts, changed balance and unknown status', async () => {
+		newInvoice('reload-scope');
+		const scope = (await reloadData())!.partialReceiptScope!;
+		const officeScope = (await reloadData('office-ui'))!.partialReceiptScope!;
+		expect(officeScope).not.toBe(scope);
+		const record: ReceiptIntent = {
+			scope,
+			id: 'reload-scope',
+			amountKrw: 3000,
+			requestId: key(await page(), 'reload-scope')
+		};
+		const saved = storage();
+		saveReceiptIntent(saved, record);
+		expect(readReceiptIntent(saved, officeScope)).toBeNull();
+		expect(await recover(record, 'office-ui')).toMatchObject({ status: 403 });
+		expect(await recover({ ...record, scope: officeScope }, 'office-ui')).toMatchObject({
+			status: 403
+		});
+		expect(await post(record.id, '3000', record.requestId, 'office-ui')).toMatchObject({
+			status: 403
+		});
+		expect(() => saveReceiptIntent(saved, { ...record, scope: officeScope })).toThrow();
+		const action = actions.markPaid!;
+		expect(
+			await action({
+				request: new Request('http://localhost/payments?/markPaid', {
+					method: 'POST',
+					body: receiptIntentBody(record)
+				}),
+				locals: locals('office-ui')
+			} as Parameters<typeof action>[0])
+		).toMatchObject({ status: 403 });
+		expect(await recover({ ...record, requestId: 'bad key' })).toMatchObject({ status: 400 });
+		expect(await recover({ ...record, id: 'foreign-or-absent' })).toMatchObject({ status: 403 });
+		expect(receipts(record.id)).toEqual([]);
+		expect(
+			await reconcileReceiptIntent(record, async () => {
+				throw Error('lost lookup response');
+			})
+		).toBe('unknown');
+		expect(readReceiptIntent(saved, scope)).toEqual(record);
+		expect(() => clearReceiptIntent(saved, { ...record, amountKrw: 1 })).toThrow();
+		expect(await post(record.id, '3000', record.requestId)).toMatchObject({ success: true });
+		expect(await recover({ ...record, amountKrw: 2000 })).toMatchObject({
+			receiptStatus: 'conflict'
+		});
+		expect(
+			await recover({ ...record, requestId: key(await page(), 'reload-scope'), amountKrw: 8000 })
+		).toMatchObject({
+			receiptStatus: 'rejected'
+		});
+		expect(await recover(record)).toMatchObject({ receiptStatus: 'completed' });
+		expect(receipts(record.id)).toEqual([{ amount_krw: 3000 }]);
+		const storageKey = [...saved.values.keys()][0];
+		saved.setItem(storageKey, JSON.stringify({ ...record, scope: officeScope }));
+		expect(() => readReceiptIntent(saved, scope)).toThrow();
+		expect(() => saveReceiptIntent(saved, record)).toThrow();
 	});
 });

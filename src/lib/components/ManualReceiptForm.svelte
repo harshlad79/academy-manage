@@ -8,12 +8,20 @@
 		invoiceId,
 		remainingKrw,
 		requestId,
-		retry
+		retry,
+		scope,
+		blocked,
+		onStart,
+		onFinish
 	}: {
 		invoiceId: string;
 		remainingKrw: number;
 		requestId: string;
 		retry?: Retry;
+		scope: string;
+		blocked: boolean;
+		onStart: (id: string, amountKrw: number, requestId: string) => boolean;
+		onFinish: (id: string, requestId: string, confirmed: boolean) => void;
 	} = $props();
 
 	let intent = $state<{ amountKrw: string; requestId: string } | null>(null);
@@ -24,9 +32,16 @@
 	let token = $derived(intent?.requestId ?? submittedRetry?.requestId ?? requestId);
 	let amount = $derived(intent?.amountKrw ?? submittedRetry?.amountKrw ?? '');
 	let maximum = $derived(Math.min(remainingKrw, 1_000_000_000));
+	$effect(() => {
+		if (!blocked && !pending && intent) {
+			intent = null;
+			uncertain = false;
+			localError = '';
+		}
+	});
 
 	const submitReceipt: SubmitFunction = ({ formData, cancel }) => {
-		if (pending) {
+		if (pending || blocked) {
 			cancel();
 			return;
 		}
@@ -35,11 +50,17 @@
 			cancel();
 			return;
 		}
+		if (!onStart(invoiceId, Number(next.amountKrw), next.requestId)) {
+			cancel();
+			return;
+		}
 		intent = next;
+		formData.set('scope', scope);
 		formData.set('requestId', next.requestId);
 		pending = true;
 		localError = '';
 		return async ({ result, update }) => {
+			let confirmed = false;
 			try {
 				if (result.type === 'error') {
 					uncertain = true;
@@ -57,6 +78,7 @@
 					}
 					intent = null;
 					uncertain = false;
+					confirmed = true;
 				} else if (result.type === 'failure') {
 					await update({ reset: false, invalidateAll: false });
 					// Server failure retains the same intent. Do not silently mint a new key.
@@ -69,12 +91,13 @@
 				localError = '수납 결과를 확인하지 못했습니다. 같은 요청으로 다시 시도하세요.';
 			} finally {
 				pending = false;
+				onFinish(invoiceId, next.requestId, confirmed);
 			}
 		};
 	};
 
 	const settle: SubmitFunction = ({ cancel }) => {
-		if (pending || uncertain) {
+		if (pending || uncertain || blocked) {
 			cancel();
 			return;
 		}
@@ -93,6 +116,7 @@
 	<form method="POST" action="?/markPaid" use:enhance={submitReceipt} class="space-y-1">
 		<input type="hidden" name="id" value={invoiceId} />
 		<input type="hidden" name="requestId" value={token} />
+		<input type="hidden" name="scope" value={scope} />
 		<label for={'receipt-amount-' + invoiceId} class="block text-xs font-medium text-gray-700"
 			>수납 금액 (원)</label
 		>
@@ -105,7 +129,7 @@
 			step="1"
 			required
 			value={amount}
-			readonly={pending || uncertain}
+			readonly={pending || uncertain || blocked}
 			aria-describedby={'receipt-help-' + invoiceId}
 			class="w-40 rounded border border-gray-300 px-2 py-1 text-sm"
 		/>
@@ -114,7 +138,7 @@
 		</p>
 		<button
 			type="submit"
-			disabled={pending}
+			disabled={pending || blocked}
 			class="rounded bg-indigo-600 px-3 py-1 text-sm text-white disabled:opacity-50"
 		>
 			{pending ? '처리 중…' : uncertain ? '같은 요청 재시도' : '수납 기록'}
@@ -125,7 +149,7 @@
 		<input type="hidden" name="id" value={invoiceId} />
 		<button
 			type="submit"
-			disabled={pending || uncertain}
+			disabled={pending || uncertain || blocked}
 			class="text-sm font-medium text-indigo-600 hover:text-indigo-800 disabled:opacity-50"
 			>잔액 완납</button
 		>

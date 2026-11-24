@@ -1,5 +1,16 @@
 <script lang="ts">
-	import { enhance } from '$app/forms';
+	import { deserialize, enhance } from '$app/forms';
+	import { invalidateAll } from '$app/navigation';
+	import { untrack } from 'svelte';
+	import {
+		readReceiptIntent,
+		saveReceiptIntent,
+		clearReceiptIntent,
+		receiptIntentBody,
+		reconcileReceiptIntent,
+		type ReceiptIntent,
+		type ReceiptStatus
+	} from '$lib/manual-receipt-recovery';
 	import { resolve } from '$app/paths';
 	import ManualReceiptForm from '$lib/components/ManualReceiptForm.svelte';
 	import type { PageData } from './$types';
@@ -12,6 +23,137 @@
 
 	let { data, form }: { data: PageData; form?: FormFlash } = $props();
 
+	let readyScope = $state<string | null>(null);
+	let initializedScope: string | null | undefined;
+	let savedIntent = $state<ReceiptIntent | null>(null);
+	let recoveryStatus = $state<ReceiptStatus>('unknown');
+	let recoveryBusy = $state(false);
+	let recoveryError = $state('');
+	let recoveryNotice = $state('');
+	let recoveryBlocked = $derived(
+		!!data.partialReceiptScope &&
+			(readyScope !== data.partialReceiptScope || !!savedIntent || !!recoveryError || recoveryBusy)
+	);
+
+	async function actionResult(action: 'markPaid' | 'reconcileReceipt', body: URLSearchParams) {
+		const response = await fetch('?/' + action, {
+			method: 'POST',
+			headers: { accept: 'application/json', 'x-sveltekit-action': 'true' },
+			body
+		});
+		const result = deserialize(await response.text());
+		return result.type === 'success' ? result.data : null;
+	}
+	function current(intent: ReceiptIntent) {
+		return (
+			data.partialReceiptScope === intent.scope &&
+			savedIntent?.requestId === intent.requestId &&
+			savedIntent.id === intent.id &&
+			savedIntent.amountKrw === intent.amountKrw
+		);
+	}
+	function finishResolved(intent: ReceiptIntent, message: string) {
+		if (!current(intent)) return;
+		try {
+			clearReceiptIntent(sessionStorage, intent);
+			savedIntent = null;
+			recoveryNotice = message;
+			recoveryError = '';
+		} catch {
+			recoveryError = '저장된 수납 요청을 정리하지 못했습니다. 새 수납을 중단합니다.';
+		}
+	}
+	async function checkSaved(intent: ReceiptIntent, retry = false) {
+		if (!current(intent) || recoveryBusy || (retry && recoveryStatus !== 'not-found')) return;
+		recoveryBusy = true;
+		try {
+			if (retry) {
+				try {
+					await actionResult('markPaid', receiptIntentBody(intent));
+				} catch {
+					/* uncertain delivery: read-only lookup follows */
+				}
+			}
+			const status = await reconcileReceiptIntent(intent, (body) =>
+				actionResult('reconcileReceipt', body)
+			);
+			if (!current(intent)) return;
+			recoveryStatus = status;
+			if (status === 'completed') {
+				await invalidateAll();
+				if (current(intent) && data.partialReceiptKeys?.[intent.id] !== intent.requestId)
+					finishResolved(intent, '이전 수납 요청의 기록 완료를 확인했습니다.');
+			}
+		} catch {
+			if (current(intent)) recoveryStatus = 'unknown';
+		} finally {
+			if (data.partialReceiptScope === intent.scope) recoveryBusy = false;
+		}
+	}
+	$effect(() => {
+		const scope = data.partialReceiptScope;
+		untrack(() => {
+			if (scope === initializedScope) return;
+			initializedScope = scope;
+			readyScope = null;
+			savedIntent = null;
+			recoveryBusy = false;
+			recoveryStatus = 'unknown';
+			recoveryError = '';
+			recoveryNotice = '';
+			if (!scope) return;
+			try {
+				savedIntent = readReceiptIntent(sessionStorage, scope);
+				readyScope = scope;
+				if (savedIntent) void checkSaved(savedIntent);
+			} catch {
+				recoveryError =
+					'저장된 수납 요청을 안전하게 읽지 못했습니다. 수납 이력을 확인하기 전에는 새 수납을 할 수 없습니다.';
+			}
+		});
+	});
+	function startReceipt(id: string, amountKrw: number, requestId: string) {
+		const scope = data.partialReceiptScope;
+		if (!scope || recoveryBlocked) return false;
+		const intent: ReceiptIntent = { scope, id, amountKrw, requestId };
+		try {
+			saveReceiptIntent(sessionStorage, intent);
+			savedIntent = intent;
+			recoveryBusy = true;
+			recoveryStatus = 'unknown';
+			recoveryNotice = '';
+			return true;
+		} catch {
+			recoveryError = '수납 요청을 안전하게 보존하지 못했습니다. 수납을 전송하지 않았습니다.';
+			return false;
+		}
+	}
+	function finishReceipt(id: string, requestId: string, confirmed: boolean) {
+		const intent = savedIntent;
+		if (!intent || !current(intent) || intent.id !== id || intent.requestId !== requestId) return;
+		recoveryBusy = false;
+		if (confirmed && data.partialReceiptKeys?.[id] !== requestId)
+			finishResolved(intent, '수납 기록 완료를 확인했습니다.');
+		else void checkSaved(intent);
+	}
+	async function dismissRejected() {
+		const intent = savedIntent;
+		if (!intent || recoveryBusy || (recoveryStatus !== 'rejected' && recoveryStatus !== 'conflict'))
+			return;
+		recoveryBusy = true;
+		try {
+			await invalidateAll();
+			if (current(intent) && data.partialReceiptKeys?.[intent.id] !== intent.requestId)
+				finishResolved(
+					intent,
+					'확인된 거부 또는 충돌 요청을 종료했습니다. 새 수납은 별도 요청입니다.'
+				);
+		} catch {
+			recoveryStatus = 'unknown';
+		} finally {
+			if (data.partialReceiptScope === intent.scope) recoveryBusy = false;
+		}
+	}
 	function won(n: number) {
 		return n.toLocaleString('ko-KR', { style: 'currency', currency: 'KRW' });
 	}
@@ -50,6 +192,67 @@
 			>
 				반영했습니다.
 			</p>
+		{/if}
+		{#if recoveryError}
+			<p role="alert" class="mt-4 rounded border border-red-200 bg-red-50 p-3 text-sm text-red-800">
+				{recoveryError}
+			</p>
+		{/if}
+		{#if recoveryNotice}
+			<p
+				role="status"
+				class="mt-4 rounded border border-green-200 bg-green-50 p-3 text-sm text-green-900"
+			>
+				{recoveryNotice}
+			</p>
+		{/if}
+		{#if savedIntent}
+			<section
+				aria-label="미확정 수납 요청"
+				class="mt-4 rounded border border-amber-200 bg-amber-50 p-3 text-sm"
+			>
+				<p role="status">
+					이전 수납 요청 {won(savedIntent.amountKrw)}:
+					{recoveryBusy
+						? '처리 또는 확인 중'
+						: recoveryStatus === 'completed'
+							? '기록 완료'
+							: recoveryStatus === 'not-found'
+								? '기록을 찾지 못함'
+								: recoveryStatus === 'rejected'
+									? '현재 청구 상태에서 거부됨'
+									: recoveryStatus === 'conflict'
+										? '요청 키 충돌'
+										: '확인되지 않음'}
+				</p>
+				<p>
+					청구 ID {savedIntent.id} · 새 수납 전에 기존 요청을 확인하세요. 기록이 없더라도 처리 중일 수
+					있습니다.
+				</p>
+				<button
+					type="button"
+					disabled={recoveryBusy}
+					onclick={() => savedIntent && checkSaved(savedIntent)}
+					class="mt-2 rounded border px-2 py-1 disabled:opacity-50">수납 상태 확인</button
+				>
+				{#if recoveryStatus === 'not-found'}
+					<button
+						type="button"
+						disabled={recoveryBusy}
+						onclick={() => savedIntent && checkSaved(savedIntent, true)}
+						class="mt-2 rounded bg-indigo-600 px-2 py-1 text-white disabled:opacity-50"
+						>같은 요청 재시도</button
+					>
+				{:else if recoveryStatus === 'rejected' || recoveryStatus === 'conflict'}
+					<button
+						type="button"
+						disabled={recoveryBusy}
+						onclick={dismissRejected}
+						class="mt-2 rounded border px-2 py-1 disabled:opacity-50"
+						>수납 이력 확인 후 이 요청 종료</button
+					>
+				{/if}
+			</section>
 		{/if}
 		{#if data.noticeMessage}
 			<p
@@ -430,14 +633,25 @@
 												invoiceId={row.id}
 												remainingKrw={row.remainingKrw}
 												requestId={data.partialReceiptKeys[row.id]}
-												retry={form?.partialReceiptRetry}
+												retry={readyScope ? undefined : form?.partialReceiptRetry}
+												scope={data.partialReceiptScope ?? ''}
+												blocked={recoveryBlocked}
+												onStart={startReceipt}
+												onFinish={finishReceipt}
 											/>
 										{:else}
-											<form method="POST" action="?/markPaid">
+											<form
+												method="POST"
+												action="?/markPaid"
+												use:enhance={({ cancel }) => {
+													if (recoveryBlocked) cancel();
+												}}
+											>
 												<input type="hidden" name="id" value={row.id} />
 												<button
 													type="submit"
-													class="text-sm font-medium text-indigo-600 hover:text-indigo-800"
+													disabled={recoveryBlocked}
+													class="text-sm font-medium text-indigo-600 hover:text-indigo-800 disabled:opacity-50"
 												>
 													{'receivedKrw' in row && row.receivedKrw > 0 ? '잔액 완납' : '납부 처리'}
 												</button>
@@ -483,13 +697,14 @@
 											method="POST"
 											action="?/delete"
 											use:enhance={({ cancel }) => {
-												if (!confirm('미납 청구를 삭제할까요?')) cancel();
+												if (recoveryBlocked || !confirm('미납 청구를 삭제할까요?')) cancel();
 											}}
 										>
 											<input type="hidden" name="id" value={row.id} />
 											<button
 												type="submit"
-												class="text-sm font-medium text-red-600 hover:text-red-800"
+												disabled={recoveryBlocked}
+												class="text-sm font-medium text-red-600 hover:text-red-800 disabled:opacity-50"
 											>
 												삭제
 											</button>

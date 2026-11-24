@@ -1024,12 +1024,91 @@ export function simulationFinanceActor(userId: string) {
 	return actor && ['academy_admin', 'office', 'super_admin'].includes(actor.role) ? actor : null;
 }
 
+export function simulationReceiptScope(userId: string, academyId: string): string {
+	return createHash('sha256')
+		.update(JSON.stringify(['manual-receipt-v1', academyId, userId]))
+		.digest('hex');
+}
+
+function scopedReceiptKey(requestId: string) {
+	return /^[a-f0-9]{64}_[a-f0-9-]{36}$/.test(requestId);
+}
+
+function manualReceiptId(academyId: string, userId: string, requestId: string): string {
+	return (
+		'payment-request-' +
+		createHash('sha256')
+			.update(JSON.stringify([academyId, userId, requestId]))
+			.digest('hex')
+	);
+}
+
+/** Read-only reconciliation; absence is not proof that an in-flight request cannot commit. */
+export function simulationReceiptStatus(
+	userId: string,
+	scope: string,
+	id: string,
+	amount: number,
+	requestId: string
+) {
+	const actor = simulationFinanceActor(userId);
+	if (
+		!actor ||
+		!['academy_admin', 'office'].includes(actor.role) ||
+		scope !== simulationReceiptScope(userId, actor.academyId)
+	)
+		return 'forbidden' as const;
+	if (
+		!id ||
+		id.length > 256 ||
+		!Number.isSafeInteger(amount) ||
+		amount < 1 ||
+		amount > 1_000_000_000 ||
+		!/^[A-Za-z0-9_-]{1,128}$/.test(requestId)
+	)
+		return 'invalid' as const;
+	if (!scopedReceiptKey(requestId)) return 'invalid' as const;
+	if (!requestId.startsWith(scope + '_')) return 'forbidden' as const;
+	const db = getDatabase();
+	const invoice = db
+		.prepare(
+			`SELECT i.status, i.amount_krw AS amountKrw,
+		COALESCE((SELECT SUM(p.amount_krw) FROM payments p WHERE p.academy_id=i.academy_id AND p.invoice_id=i.id),0) AS received
+		FROM invoices i WHERE i.academy_id=? AND i.id=?`
+		)
+		.get(actor.academyId, id) as
+		| { status: string; amountKrw: number; received: number }
+		| undefined;
+	if (!invoice) return 'forbidden' as const;
+	const prior = db
+		.prepare(
+			'SELECT invoice_id AS invoiceId, amount_krw AS amountKrw FROM payments WHERE id=? AND academy_id=? AND recorded_by_user_id=? AND method=?'
+		)
+		.get(manualReceiptId(actor.academyId, userId, requestId), actor.academyId, userId, 'manual') as
+		| { invoiceId: string; amountKrw: number }
+		| undefined;
+	if (prior)
+		return prior.invoiceId === id && prior.amountKrw === amount
+			? ('completed' as const)
+			: ('conflict' as const);
+	if (
+		invoice.status !== 'open' ||
+		!Number.isSafeInteger(invoice.amountKrw) ||
+		!Number.isSafeInteger(invoice.received) ||
+		invoice.received < 0 ||
+		invoice.amountKrw - invoice.received < amount
+	)
+		return 'rejected' as const;
+	return 'not-found' as const;
+}
+
 /** Omitted amount settles remaining balance. Explicit receipts require a stable request key. */
 export function simulationMarkInvoicePaid(
 	id: string,
 	userId: string,
 	amount?: number,
-	requestId?: string
+	requestId?: string,
+	recoveryScope?: string
 ): ManualReceiptResult {
 	if (!userId || typeof userId !== 'string') return 'forbidden';
 	const explicit = amount !== undefined;
@@ -1051,6 +1130,15 @@ export function simulationMarkInvoicePaid(
 				return 'invalid';
 			if (!explicit && requestId !== undefined) return 'invalid';
 			const academyId = actor.academyId;
+			const currentScope = simulationReceiptScope(userId, academyId);
+			if (
+				recoveryScope !== undefined &&
+				(!explicit || recoveryScope !== currentScope || !requestId || !scopedReceiptKey(requestId))
+			)
+				return 'forbidden';
+			// Scoped UI keys cannot be transferred to another actor by removing or changing scope.
+			if (requestId && scopedReceiptKey(requestId) && !requestId.startsWith(currentScope + '_'))
+				return 'forbidden';
 			const invoice = db
 				.prepare(
 					'SELECT amount_krw AS amountKrw, status FROM invoices WHERE academy_id = ? AND id = ?'
@@ -1060,10 +1148,7 @@ export function simulationMarkInvoicePaid(
 			// Existing payment primary key is the durable unique request identity.
 			// Bind to actor and academy; compare invoice and amount before replay.
 			const paymentId = explicit
-				? 'payment-request-' +
-					createHash('sha256')
-						.update(JSON.stringify([academyId, userId, requestId]))
-						.digest('hex')
+				? manualReceiptId(academyId, userId, requestId!)
 				: 'payment-' + randomUUID();
 			if (explicit) {
 				const previous = db
