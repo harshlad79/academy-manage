@@ -2,7 +2,7 @@
 	import { resolve } from '$app/paths';
 	import type { PageData } from './$types';
 
-	let { data, form }: { data: PageData; form?: { error?: string } } = $props();
+	let { data, form }: { data: PageData; form?: { error?: string; success?: boolean } } = $props();
 
 	let pushBusy = $state(false);
 	let pushMsg = $state('');
@@ -70,97 +70,130 @@
 		</p>
 	{/if}
 
-	{#if data.isMockAuth}
-		<p class="mt-6 rounded-md border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-950">
-			목업 모드에서는 프로필 저장이 비활성화되어 있습니다.
+	{#if data.localPreferenceOnly}
+		<p class="mt-4 text-sm text-gray-700">
+			이메일 알림 수신 동의는 본인 계정 전체에 저장됩니다. 이 환경에서는 실제 알림을 보내지
+			않습니다. 연락처·SMS·푸시 설정은 지원하지 않습니다.
 		</p>
-	{/if}
-
-	<form method="POST" action="?/save" class="mt-6 space-y-5">
-		<div>
-			<label for="phone" class="block text-sm font-medium text-gray-700">휴대번호 (SMS)</label>
-			<input
-				id="phone"
-				name="phone"
-				type="tel"
-				value={data.phone}
-				class="mt-1 w-full rounded-md border border-gray-300 px-3 py-2 text-sm"
-				placeholder="01012345678"
-				disabled={data.isMockAuth}
-			/>
-		</div>
-		<label class="flex items-start gap-2 text-sm text-gray-700">
-			<input
-				type="checkbox"
-				name="smsMarketingConsent"
-				checked={data.smsConsent}
-				disabled={data.isMockAuth}
-				class="mt-1"
-			/>
-			<span>SMS로 학원 공지·납부 안내를 받는 것에 동의합니다.</span>
-		</label>
-
-		<div class="border-t border-gray-100 pt-4">
-			<p class="text-sm font-medium text-gray-800">이메일 알림</p>
-			<p class="mt-0.5 text-xs text-gray-500">수신 주소: {data.accountEmail || '(없음)'}</p>
-			<label class="mt-2 flex items-start gap-2 text-sm text-gray-700">
-				<input
-					type="checkbox"
-					name="emailNotifyConsent"
-					checked={data.emailConsent}
-					disabled={data.isMockAuth}
-					class="mt-1"
-				/>
-				<span>위 이메일로 납부·학원 안내 메일을 받는 것에 동의합니다.</span>
-			</label>
-		</div>
-
-		<div class="border-t border-gray-100 pt-4">
-			<p class="text-sm font-medium text-gray-800">푸시 알림</p>
-			<label class="mt-2 flex items-start gap-2 text-sm text-gray-700">
-				<input
-					type="checkbox"
-					name="pushNotifyConsent"
-					checked={data.pushConsent}
-					disabled={data.isMockAuth}
-					class="mt-1"
-				/>
-				<span>푸시로 납부·학원 안내를 받는 것에 동의합니다.</span>
-			</label>
-			{#if data.pushConfigured}
-				<input type="hidden" id="pushSubscriptionJson" name="pushSubscriptionJson" value="" />
-				<button
-					type="button"
-					onclick={subscribePush}
-					disabled={pushBusy || data.isMockAuth}
-					class="mt-3 rounded-md border border-indigo-300 bg-indigo-50 px-3 py-2 text-sm font-medium text-indigo-700 hover:bg-indigo-100 disabled:bg-gray-200 disabled:text-gray-500"
-				>
-					{pushBusy ? '구독 중…' : '이 기기에서 푸시 구독하기'}
-				</button>
-			{/if}
-			{#if pushMsg}
-				<p class="mt-2 text-xs text-gray-700" role="status">{pushMsg}</p>
-			{/if}
-			<label for="pushSubscriptionEndpoint" class="mt-3 block text-sm font-medium text-gray-700"
-				>푸시 구독 엔드포인트 {data.pushConfigured ? '' : '(개발·스텁, 8자 이상)'}</label
+		{#if form?.success}
+			<p role="status" class="mt-4 text-sm text-green-700">저장했습니다.</p>
+		{/if}
+		<form method="POST" action="?/save" class="mt-6 space-y-5">
+			<input type="hidden" name="preferenceVersion" value={data.preferenceVersion} />
+			<p class="text-sm text-gray-700">계정 이메일 (읽기 전용): {data.accountEmail || '(없음)'}</p>
+			<label for="emailNotifyConsent" class="block text-sm font-medium text-gray-700"
+				>이메일 알림 수신 동의 (로컬 저장)</label
 			>
-			<input
-				id="pushSubscriptionEndpoint"
-				name="pushSubscriptionEndpoint"
-				type="text"
-				value={data.pushSubscriptionEndpoint}
-				class="mt-1 w-full rounded-md border border-gray-300 px-3 py-2 font-mono text-xs"
-				placeholder="https://push.stub/my-device"
-				disabled={data.isMockAuth}
-			/>
-		</div>
+			<select
+				id="emailNotifyConsent"
+				name="emailNotifyConsent"
+				value={String(data.emailConsent)}
+				class="w-full rounded-md border border-gray-300 px-3 py-2 text-sm"
+			>
+				<option value="false">동의하지 않음</option>
+				<option value="true">동의</option>
+			</select>
+			<button
+				type="submit"
+				class="rounded-md bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700"
+				>저장</button
+			>
+		</form>
+	{:else}
+		{#if data.isMockAuth}
+			<p
+				class="mt-6 rounded-md border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-950"
+			>
+				목업 모드에서는 프로필 저장이 비활성화되어 있습니다.
+			</p>
+		{/if}
 
-		<button
-			type="submit"
-			disabled={data.isMockAuth}
-			class="rounded-md bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700 disabled:bg-gray-300"
-		>
-			저장
-		</button>
-	</form>
+		<form method="POST" action="?/save" class="mt-6 space-y-5">
+			<div>
+				<label for="phone" class="block text-sm font-medium text-gray-700">휴대번호 (SMS)</label>
+				<input
+					id="phone"
+					name="phone"
+					type="tel"
+					value={data.phone}
+					class="mt-1 w-full rounded-md border border-gray-300 px-3 py-2 text-sm"
+					placeholder="01012345678"
+					disabled={data.isMockAuth}
+				/>
+			</div>
+			<label class="flex items-start gap-2 text-sm text-gray-700">
+				<input
+					type="checkbox"
+					name="smsMarketingConsent"
+					checked={data.smsConsent}
+					disabled={data.isMockAuth}
+					class="mt-1"
+				/>
+				<span>SMS로 학원 공지·납부 안내를 받는 것에 동의합니다.</span>
+			</label>
+
+			<div class="border-t border-gray-100 pt-4">
+				<p class="text-sm font-medium text-gray-800">이메일 알림</p>
+				<p class="mt-0.5 text-xs text-gray-500">수신 주소: {data.accountEmail || '(없음)'}</p>
+				<label class="mt-2 flex items-start gap-2 text-sm text-gray-700">
+					<input
+						type="checkbox"
+						name="emailNotifyConsent"
+						checked={data.emailConsent}
+						disabled={data.isMockAuth}
+						class="mt-1"
+					/>
+					<span>위 이메일로 납부·학원 안내 메일을 받는 것에 동의합니다.</span>
+				</label>
+			</div>
+
+			<div class="border-t border-gray-100 pt-4">
+				<p class="text-sm font-medium text-gray-800">푸시 알림</p>
+				<label class="mt-2 flex items-start gap-2 text-sm text-gray-700">
+					<input
+						type="checkbox"
+						name="pushNotifyConsent"
+						checked={data.pushConsent}
+						disabled={data.isMockAuth}
+						class="mt-1"
+					/>
+					<span>푸시로 납부·학원 안내를 받는 것에 동의합니다.</span>
+				</label>
+				{#if data.pushConfigured}
+					<input type="hidden" id="pushSubscriptionJson" name="pushSubscriptionJson" value="" />
+					<button
+						type="button"
+						onclick={subscribePush}
+						disabled={pushBusy || data.isMockAuth}
+						class="mt-3 rounded-md border border-indigo-300 bg-indigo-50 px-3 py-2 text-sm font-medium text-indigo-700 hover:bg-indigo-100 disabled:bg-gray-200 disabled:text-gray-500"
+					>
+						{pushBusy ? '구독 중…' : '이 기기에서 푸시 구독하기'}
+					</button>
+				{/if}
+				{#if pushMsg}
+					<p class="mt-2 text-xs text-gray-700" role="status">{pushMsg}</p>
+				{/if}
+				<label for="pushSubscriptionEndpoint" class="mt-3 block text-sm font-medium text-gray-700"
+					>푸시 구독 엔드포인트 {data.pushConfigured ? '' : '(개발·스텁, 8자 이상)'}</label
+				>
+				<input
+					id="pushSubscriptionEndpoint"
+					name="pushSubscriptionEndpoint"
+					type="text"
+					value={data.pushSubscriptionEndpoint}
+					class="mt-1 w-full rounded-md border border-gray-300 px-3 py-2 font-mono text-xs"
+					placeholder="https://push.stub/my-device"
+					disabled={data.isMockAuth}
+				/>
+			</div>
+
+			<button
+				type="submit"
+				disabled={data.isMockAuth}
+				class="rounded-md bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700 disabled:bg-gray-300"
+			>
+				저장
+			</button>
+		</form>
+	{/if}
 </section>

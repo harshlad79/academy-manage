@@ -212,15 +212,18 @@ describe('SQLite authenticated linked parent portal', () => {
 		await expect(read(a)).rejects.toMatchObject({ status: 403 });
 		expect(await read(await context('portal-b'))).toMatchObject({ students: [{ id: 'b1' }] });
 	});
-	it('permits exact parent portal only, closes unsupported settings load and write', async () => {
+	it('permits exact parent portal and local preference route, closes unsupported routes and fields', async () => {
 		expect(simulationRouteAllowed('portal-a', 'parent', '/p')).toBe(true);
 		expect(simulationRouteAllowed('academy-demo', 'office', '/p')).toBe(false);
-		for (const route of ['/p/settings', '/p/receipt/[id]', '/p/child/[id]', '/payments'])
+		expect(simulationRouteAllowed('academy-demo', 'parent', '/p/settings')).toBe(true);
+		for (const route of ['/p/receipt/[id]', '/p/child/[id]', '/payments'])
 			expect(simulationRouteAllowed('academy-demo', 'parent', route)).toBe(false);
 		const a = await context('academy-demo');
-		await expect(
-			settingsLoad({ locals: a } as Parameters<typeof settingsLoad>[0])
-		).rejects.toMatchObject({ status: 403 });
+		expect(
+			await settingsLoad({ locals: a, setHeaders: vi.fn() } as unknown as Parameters<
+				typeof settingsLoad
+			>[0])
+		).toMatchObject({ localPreferenceOnly: true, emailConsent: false });
 		expect(
 			await settingsActions.save!({
 				locals: a,
@@ -229,6 +232,6 @@ describe('SQLite authenticated linked parent portal', () => {
 					body: new URLSearchParams()
 				})
 			} as Parameters<NonNullable<typeof settingsActions.save>>[0])
-		).toMatchObject({ status: 403 });
+		).toMatchObject({ status: 400 });
 	});
 });

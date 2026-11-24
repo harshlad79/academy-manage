@@ -59,6 +59,11 @@ function getDatabase(): DatabaseSync {
 			name TEXT NOT NULL,
 			email TEXT NOT NULL
 		);
+		CREATE TABLE IF NOT EXISTS user_notification_preferences (
+			user_id TEXT PRIMARY KEY REFERENCES users(id),
+			email_notify_consent_at TEXT,
+			revision TEXT NOT NULL
+		);
 		CREATE TABLE IF NOT EXISTS teachers (
 			id TEXT PRIMARY KEY,
 			academy_id TEXT NOT NULL REFERENCES academies(id),
@@ -2000,11 +2005,85 @@ export function simulationPortalData(userId: string, academyId: string) {
 			recentAttendance,
 			recentAttendanceCap,
 			paymentHistoryCap,
-			settingsSupported: false,
+			settingsSupported: parentPortalEnabled && member.linkedTeacherId === null,
 			receiptPrintSupported: false
 		};
 	} finally {
 		db.exec('ROLLBACK');
+	}
+}
+
+/** Account-wide local consent only. No contact edits or delivery integration. */
+function readParentSettings(userId: string, academyId: string) {
+	if (!userId || !academyId) return null;
+	const member = selectedSimulationMembership(userId, academyId);
+	if (member?.role !== 'parent' || member.linkedTeacherId !== null) return null;
+	const db = getDatabase();
+	const flag = db
+		.prepare('SELECT parent_portal_enabled AS enabled FROM academy_flags WHERE academy_id=?')
+		.get(academyId) as { enabled: number } | undefined;
+	if (flag && flag.enabled !== 1) return null;
+	const pref = db
+		.prepare(
+			'SELECT email_notify_consent_at AS consentAt, revision FROM user_notification_preferences WHERE user_id=?'
+		)
+		.get(userId) as { consentAt: string | null; revision: string } | undefined;
+	if (
+		pref &&
+		(typeof pref.revision !== 'string' ||
+			!pref.revision ||
+			(pref.consentAt !== null && !Number.isFinite(Date.parse(pref.consentAt))))
+	)
+		return null;
+	return {
+		accountEmail: member.email,
+		emailConsent: pref?.consentAt != null,
+		consentAt: pref?.consentAt ?? null,
+		// This is a stale-form guard, not authentication. Authority is always derived from the current session and persisted membership.
+		preferenceVersion: createHash('sha256')
+			.update(JSON.stringify([userId, academyId, pref?.revision ?? null]))
+			.digest('hex')
+	};
+}
+export function simulationParentSettings(userId: string, academyId: string) {
+	const db = getDatabase();
+	db.exec('BEGIN');
+	try {
+		const data = readParentSettings(userId, academyId);
+		return data
+			? {
+					accountEmail: data.accountEmail,
+					emailConsent: data.emailConsent,
+					preferenceVersion: data.preferenceVersion
+				}
+			: null;
+	} finally {
+		db.exec('ROLLBACK');
+	}
+}
+export function simulationSaveParentSettings(
+	userId: string,
+	academyId: string,
+	version: string,
+	next: boolean
+): 'ok' | 'denied' | 'stale' {
+	if (typeof version !== 'string' || !/^[a-f0-9]{64}$/.test(version) || typeof next !== 'boolean')
+		return 'denied';
+	const db = getDatabase();
+	db.exec('BEGIN IMMEDIATE');
+	try {
+		const data = readParentSettings(userId, academyId);
+		if (!data) return 'denied';
+		if (data.preferenceVersion !== version) return 'stale';
+		const at = next ? (data.consentAt ?? new Date().toISOString()) : null;
+		db.prepare(
+			`INSERT INTO user_notification_preferences(user_id,email_notify_consent_at,revision) VALUES (?,?,?)
+  ON CONFLICT(user_id) DO UPDATE SET email_notify_consent_at=excluded.email_notify_consent_at,revision=excluded.revision`
+		).run(userId, at, randomUUID());
+		db.exec('COMMIT');
+		return 'ok';
+	} finally {
+		if (db.isTransaction) db.exec('ROLLBACK');
 	}
 }
 

@@ -258,7 +258,7 @@ export function simulationRouteAllowed(
 ): boolean {
 	if (route === '/') return true;
 	if (!academyId || !role) return false;
-	if (route === '/p') return role === 'parent';
+	if (route === '/p' || route === '/p/settings') return role === 'parent';
 	if (route === '/settings/academy') return role === 'academy_admin';
 	if (route === '/attendance/parent-links/[id]') return role === 'teacher';
 	if (role === 'parent' || route?.startsWith('/p/')) return false;
