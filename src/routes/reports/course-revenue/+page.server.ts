@@ -24,7 +24,7 @@ export const load: PageServerLoad = async ({ url, locals }) => {
 	const bounds = range ?? seoulMonthRange(defaultMonth)!;
 	const { start, endExclusive } = bounds;
 	if (isSqliteSimulationMode()) {
-		const user = simulationUser(locals.user?.id ?? '');
+		const user = simulationUser(locals.user?.id ?? '', locals.simulationAcademyId);
 		if (!user || !['academy_admin', 'office', 'super_admin', 'teacher'].includes(user.role))
 			error(403, '리포트 접근 권한이 없습니다.');
 		const result = simulationCourseRevenueData(

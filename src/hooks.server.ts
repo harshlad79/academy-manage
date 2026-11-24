@@ -1,16 +1,22 @@
+import { isSqliteSimulationMode } from '$lib/server/simulation-mode';
 import { building } from '$app/environment';
 import { svelteKitHandler } from 'better-auth/svelte-kit';
 import { betterAuth } from 'better-auth';
 import { getAuth, isMockAuthMode } from '$lib/server/auth';
-import { ACTIVE_ACADEMY_COOKIE, resolveActiveAcademyContext } from '$lib/server/active-academy';
+import {
+	ACTIVE_ACADEMY_COOKIE,
+	resolveActiveAcademyContext,
+	simulationRouteAllowed
+} from '$lib/server/active-academy';
 import { needsTermsAcceptance, shouldSkipTermsGate } from '$lib/server/terms-gate';
-import { redirect, type Handle } from '@sveltejs/kit';
+import { error, redirect, type Handle } from '@sveltejs/kit';
 
 type AuthInstance = ReturnType<typeof betterAuth>;
 
 async function attachAcademyMembership(event: Parameters<Handle>[0]['event']) {
 	event.locals.academyMembership = null;
 	event.locals.activeAcademyId = undefined;
+	event.locals.simulationAcademyId = isSqliteSimulationMode() ? null : undefined;
 	event.locals.academyOperationalStatus = undefined;
 	const uid = event.locals.user?.id;
 	if (!uid) return;
@@ -21,10 +27,26 @@ async function attachAcademyMembership(event: Parameters<Handle>[0]['event']) {
 		if (!resolved) return;
 		event.locals.academyMembership = resolved.membership;
 		event.locals.activeAcademyId = resolved.academyId;
+		event.locals.simulationAcademyId = resolved.simulationAcademyId;
 		event.locals.academyOperationalStatus = resolved.academyOperationalStatus;
 	} catch (e) {
 		console.warn('[hooks] academyMembership resolve skipped', e);
 	}
+}
+
+function enforceSimulationRoute(locals: App.Locals, route: string | null) {
+	if (
+		isSqliteSimulationMode() &&
+		!simulationRouteAllowed(
+			locals.simulationAcademyId,
+			locals.academyMembership?.role ?? null,
+			route
+		)
+	)
+		error(
+			403,
+			'선택한 학원에서 아직 지원하지 않는 시뮬레이션 경로입니다. 대시보드에서 학원을 전환하세요.'
+		);
 }
 
 export const handle: Handle = async ({ event, resolve }) => {
@@ -41,6 +63,7 @@ export const handle: Handle = async ({ event, resolve }) => {
 		event.locals.user = bundle.user;
 		event.locals.session = bundle.session;
 		await attachAcademyMembership(event);
+		enforceSimulationRoute(event.locals, event.route.id);
 		return resolve(event);
 	}
 

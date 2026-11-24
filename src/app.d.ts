@@ -14,6 +14,8 @@ declare global {
 			academyMembership: AcademyMembershipLocals | null;
 			/** `resolveActiveAcademyContext` 가 고른 활성 학원(멤버십이 있을 때만 설정) */
 			activeAcademyId?: Types.ObjectId;
+			/** Real SQLite text identifier; null denotes an unresolved selection, never a fallback. */
+			simulationAcademyId?: string | null;
 			/** 활성 맥락 학원의 운영 상태(스태프 가드·UI) */
 			academyOperationalStatus?: 'active' | 'inactive' | 'trial_locked';
 		}

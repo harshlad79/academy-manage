@@ -20,7 +20,7 @@ import { Teacher } from '$lib/server/models/teacher';
 import type { Actions, PageServerLoad } from './$types';
 import type { AcademyRole } from '$lib/server/rbac';
 import { isSqliteSimulationMode } from '$lib/server/simulation-mode';
-import { simulationDashboard, simulationUser } from '$lib/simulation/sqlite';
+import { simulationDashboard, simulationMemberships, simulationUser } from '$lib/simulation/sqlite';
 
 const emptyStats = {
 	studentCount: 0,
@@ -42,9 +42,10 @@ export const load: PageServerLoad = async ({ locals }) => {
 		return emptyStats;
 	}
 	if (isSqliteSimulationMode()) {
-		const actor = simulationUser(locals.user?.id ?? '');
+		const actor = simulationUser(locals.user?.id ?? '', locals.simulationAcademyId);
 		if (!actor || !['academy_admin', 'office', 'super_admin', 'teacher'].includes(actor.role))
 			return emptyStats;
+		if (actor.role === 'teacher' && actor.academyId !== 'academy-demo') return emptyStats;
 		const stats = simulationDashboard(actor.academyId);
 		return actor.role === 'teacher'
 			? { ...stats, openInvoiceCount: 0, openInvoiceTotalKrw: 0 }
@@ -105,7 +106,27 @@ export const actions: Actions = {
 	setActiveAcademy: async ({ request, cookies, locals, url }) => {
 		if (!locals.user) return fail(401, { error: '로그인이 필요합니다.' });
 		const fd = await request.formData();
-		const idRaw = fd.get('academyId')?.toString()?.trim();
+		const raw = fd.get('academyId');
+		if (isSqliteSimulationMode()) {
+			if (
+				fd.getAll('academyId').length !== 1 ||
+				typeof raw !== 'string' ||
+				!/^[A-Za-z0-9_-]{1,128}$/.test(raw)
+			)
+				return fail(400, { error: '학원 ID가 올바르지 않습니다.' });
+			if (!simulationMemberships(locals.user.id).some((row) => row.academyId === raw))
+				return fail(403, { error: '선택할 수 없는 학원입니다.' });
+			cookies.set(ACTIVE_ACADEMY_COOKIE, raw, {
+				path: '/',
+				httpOnly: true,
+				sameSite: 'lax',
+				secure: !dev,
+				maxAge: 60 * 60 * 24 * 180
+			});
+			// The former page may not support the selected tenant or role.
+			redirect(303, '/');
+		}
+		const idRaw = raw?.toString()?.trim();
 		if (!idRaw || !isOidHex(idRaw)) {
 			return fail(400, { error: '학원 ID가 올바르지 않습니다.' });
 		}

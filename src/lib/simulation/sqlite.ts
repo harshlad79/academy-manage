@@ -162,17 +162,8 @@ export function ensureSimulationSeed(): void {
 	const academy = db.prepare('SELECT id FROM academies WHERE id = ?').get('academy-demo') as
 		| { id: string }
 		| undefined;
-	if (academy) {
-		db.prepare('INSERT OR IGNORE INTO users (id, name, email) VALUES (?, ?, ?)').run(
-			'superadmin',
-			'전체관리자(시뮬레이션)',
-			'superadmin@example.com'
-		);
-		db.prepare(
-			'INSERT OR IGNORE INTO memberships (user_id, academy_id, role, linked_teacher_id) VALUES (?, ?, ?, ?)'
-		).run('superadmin', 'academy-demo', 'super_admin', null);
-		return;
-	}
+	// Existing databases must not silently restore revoked memberships.
+	if (academy) return;
 
 	db.exec('BEGIN');
 	try {
@@ -223,18 +214,57 @@ export function ensureSimulationSeed(): void {
 	}
 }
 
-export function simulationUser(userId: string): SimulationUser | null {
-	ensureSimulationSeed();
-	const db = getDatabase();
-	const row = db
+type SimulationMembership = SimulationUser & {
+	academyName: string;
+	status: string;
+	trialEndsAt: string | null;
+};
+
+function readSimulationMemberships(userId: string): SimulationMembership[] {
+	if (!userId) return [];
+	const rows = getDatabase()
 		.prepare(
-			`SELECT u.id, u.name, u.email, m.role, m.academy_id AS academyId,
-					m.linked_teacher_id AS linkedTeacherId
-			 FROM users u JOIN memberships m ON m.user_id = u.id
-			 WHERE u.id = ? ORDER BY m.academy_id LIMIT 1`
+			`SELECT u.id,u.name,u.email,m.role,m.academy_id AS academyId,
+		m.linked_teacher_id AS linkedTeacherId,a.name AS academyName,a.status,a.trial_ends_at AS trialEndsAt
+		FROM users u JOIN memberships m ON m.user_id=u.id JOIN academies a ON a.id=m.academy_id
+		WHERE u.id=? ORDER BY m.academy_id`
 		)
-		.get(userId) as SimulationUser | undefined;
-	return row ?? null;
+		.all(userId) as SimulationMembership[];
+	return rows.filter((row) => {
+		if (!['super_admin', 'academy_admin', 'office', 'teacher', 'parent'].includes(row.role))
+			return false;
+		if (row.status === 'active') return true;
+		if (
+			row.status === 'trial' &&
+			(row.trialEndsAt === null ||
+				(Number.isFinite(Date.parse(row.trialEndsAt)) && Date.parse(row.trialEndsAt) >= Date.now()))
+		)
+			return true;
+		return (
+			(row.status === 'inactive' || row.status === 'trial') &&
+			['super_admin', 'parent'].includes(row.role)
+		);
+	});
+}
+
+export function simulationMemberships(userId: string): SimulationMembership[] {
+	ensureSimulationSeed();
+	return readSimulationMemberships(userId);
+}
+
+function selectedSimulationMembership(
+	userId: string,
+	selected?: string | null
+): SimulationMembership | null {
+	const rows = readSimulationMemberships(userId);
+	if (selected === null) return null;
+	if (selected !== undefined) return rows.find((row) => row.academyId === selected) ?? null;
+	return rows.find((row) => row.academyId === 'academy-demo') ?? rows[0] ?? null;
+}
+
+export function simulationUser(userId: string, selected?: string | null): SimulationUser | null {
+	ensureSimulationSeed();
+	return selectedSimulationMembership(userId, selected);
 }
 
 export function simulationCanAccessCourse(userId: string, courseId: string): boolean {
@@ -1014,14 +1044,11 @@ export function simulationCreateInvoice(
 type ManualReceiptResult = 'ok' | 'missing' | 'paid' | 'forbidden' | 'invalid' | 'conflict';
 
 // Same deterministic active membership as simulationUser; never trust a submitted tenant or role.
-export function simulationFinanceActor(userId: string) {
-	if (!userId) return null;
-	const actor = getDatabase()
-		.prepare(
-			'SELECT m.academy_id AS academyId, m.role FROM users u JOIN memberships m ON m.user_id = u.id WHERE u.id = ? ORDER BY m.academy_id LIMIT 1'
-		)
-		.get(userId) as { academyId: string; role: SimulationRole } | undefined;
-	return actor && ['academy_admin', 'office', 'super_admin'].includes(actor.role) ? actor : null;
+export function simulationFinanceActor(userId: string, selected?: string | null) {
+	const actor = selectedSimulationMembership(userId, selected);
+	return actor && ['academy_admin', 'office', 'super_admin'].includes(actor.role)
+		? { academyId: actor.academyId, role: actor.role }
+		: null;
 }
 
 export function simulationReceiptScope(userId: string, academyId: string): string {
@@ -1049,9 +1076,10 @@ export function simulationReceiptStatus(
 	scope: string,
 	id: string,
 	amount: number,
-	requestId: string
+	requestId: string,
+	selected?: string | null
 ) {
-	const actor = simulationFinanceActor(userId);
+	const actor = simulationFinanceActor(userId, selected);
 	if (
 		!actor ||
 		!['academy_admin', 'office'].includes(actor.role) ||
@@ -1108,7 +1136,8 @@ export function simulationMarkInvoicePaid(
 	userId: string,
 	amount?: number,
 	requestId?: string,
-	recoveryScope?: string
+	recoveryScope?: string,
+	selected?: string | null
 ): ManualReceiptResult {
 	if (!userId || typeof userId !== 'string') return 'forbidden';
 	const explicit = amount !== undefined;
@@ -1116,7 +1145,7 @@ export function simulationMarkInvoicePaid(
 	db.exec('BEGIN IMMEDIATE');
 	try {
 		const record = (): ManualReceiptResult => {
-			const actor = simulationFinanceActor(userId);
+			const actor = simulationFinanceActor(userId, selected);
 			if (!actor || (explicit && actor.role === 'super_admin')) return 'forbidden';
 			if (typeof id !== 'string' || !id) return 'missing';
 			if (

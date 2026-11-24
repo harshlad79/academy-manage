@@ -1,6 +1,11 @@
 import { resolve } from '$app/paths';
 import { error, redirect } from '@sveltejs/kit';
-import { buildAcademySwitcherData, type AcademySwitcherData } from '$lib/server/active-academy';
+import {
+	buildAcademySwitcherData,
+	buildSimulationAcademySwitcher,
+	simulationRouteAllowed,
+	type AcademySwitcherData
+} from '$lib/server/active-academy';
 import { navLinksForRole } from '$lib/server/rbac';
 import type { LayoutServerLoad } from './$types';
 import { isSqliteSimulationMode } from '$lib/server/simulation-mode';
@@ -21,8 +26,14 @@ function isTrialExpiredRedirectExcluded(path: string): boolean {
 }
 
 async function loadAcademySwitcher(locals: App.Locals): Promise<AcademySwitcherData | null> {
-	if (!locals.user || !locals.activeAcademyId) return null;
-	if (isSqliteSimulationMode()) return null;
+	if (!locals.user) return null;
+	if (isSqliteSimulationMode())
+		return buildSimulationAcademySwitcher(
+			locals.user.id,
+			locals.simulationAcademyId,
+			`${resolve('/')}?/setActiveAcademy`
+		);
+	if (!locals.activeAcademyId) return null;
 	return buildAcademySwitcherData({
 		userId: locals.user.id,
 		activeAcademyId: locals.activeAcademyId,
@@ -35,6 +46,22 @@ export const load: LayoutServerLoad = async ({ locals, url }) => {
 	const portal = path === '/p' || path.startsWith('/p/');
 	const membership = locals.academyMembership ?? null;
 	const academySwitcher = await loadAcademySwitcher(locals);
+	const limitedSimulation =
+		isSqliteSimulationMode() && locals.simulationAcademyId !== 'academy-demo';
+	const links = [...navLinksForRole(membership?.role ?? null)].filter(
+		(link) =>
+			!limitedSimulation ||
+			simulationRouteAllowed(locals.simulationAcademyId, membership?.role ?? null, link.href)
+	);
+	if (limitedSimulation && path === '/')
+		return {
+			user: locals.user,
+			academyRole: membership?.role ?? null,
+			navLinks: links,
+			portalBrand: null,
+			academySwitcher,
+			simulationScopeLimited: true
+		};
 
 	if (portal) {
 		if (!locals.user) {
@@ -51,6 +78,7 @@ export const load: LayoutServerLoad = async ({ locals, url }) => {
 			academyRole: membership.role,
 			navLinks: [...navLinksForRole('parent')],
 			portalBrand: '학부모 포털' as const,
+			simulationScopeLimited: false,
 			academySwitcher
 		};
 	}
@@ -84,7 +112,8 @@ export const load: LayoutServerLoad = async ({ locals, url }) => {
 	return {
 		user: locals.user,
 		academyRole: membership?.role ?? null,
-		navLinks: [...navLinksForRole(membership?.role ?? null)],
+		navLinks: links,
+		simulationScopeLimited: limitedSimulation,
 		portalBrand: null,
 		academySwitcher
 	};

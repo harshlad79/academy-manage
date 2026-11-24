@@ -184,7 +184,7 @@ export const load: PageServerLoad = async ({ url, locals }) => {
 	ensureFinanceAccess(locals);
 	const statusFilter = url.searchParams.get('status')?.trim() ?? '';
 	if (isSqliteSimulationMode()) {
-		const actor = simulationFinanceActor(locals.user?.id ?? '');
+		const actor = simulationFinanceActor(locals.user?.id ?? '', locals.simulationAcademyId);
 		if (!actor) error(403, '수납 권한이 없습니다.');
 		const simulation = simulationPaymentsData(statusFilter, actor.academyId);
 		const partialReceiptScope =
@@ -423,7 +423,7 @@ export const actions: Actions = {
 		const amount = parseAmount(String(data.get('amountKrw') ?? ''));
 		if (isSqliteSimulationMode()) {
 			if ('error' in amount) return fail(400, { error: amount.error });
-			const actor = simulationFinanceActor(locals.user?.id ?? '');
+			const actor = simulationFinanceActor(locals.user?.id ?? '', locals.simulationAcademyId);
 			if (!actor) return fail(403, { error: '수납 권한이 없습니다.' });
 			if (!simulationCreateInvoice(enrollmentId, amount.value, actor.academyId))
 				return fail(400, { error: '선택한 수강이 없습니다.' });
@@ -479,7 +479,14 @@ export const actions: Actions = {
 		)
 			return fail(400, { error: '수납 확인 요청이 올바르지 않습니다.' });
 		try {
-			const receiptStatus = simulationReceiptStatus(locals.user.id, scope, id, Number(amount), key);
+			const receiptStatus = simulationReceiptStatus(
+				locals.user.id,
+				scope,
+				id,
+				Number(amount),
+				key,
+				locals.simulationAcademyId
+			);
 			if (receiptStatus === 'forbidden') return fail(403, { error: '수납 확인 권한이 없습니다.' });
 			if (receiptStatus === 'invalid')
 				return fail(400, { error: '수납 확인 요청이 올바르지 않습니다.' });
@@ -532,7 +539,8 @@ export const actions: Actions = {
 					uid,
 					raw === null ? undefined : Number(raw),
 					key ?? undefined,
-					recoveryScope ?? undefined
+					recoveryScope ?? undefined,
+					locals.simulationAcademyId
 				);
 				if (result === 'forbidden') return fail(403, { error: '수납 권한이 없습니다.' });
 				if (result === 'missing') return fail(404, { error: '청구를 찾지 못했습니다.' });
@@ -594,18 +602,24 @@ export const actions: Actions = {
 	},
 
 	notifyPaymentDue: async ({ request, locals }) => {
+		if (isSqliteSimulationMode())
+			return fail(400, { error: 'SQLite 시뮬레이션에서 아직 지원하지 않는 작업입니다.' });
 		const outcome = await runPaymentDueNotifyAction(request, locals, notifyParentsPaymentDueSms);
 		if ('fail' in outcome) return outcome.fail;
 		paymentsRedirect(outcome.notice);
 	},
 
 	notifyPaymentDueEmail: async ({ request, locals }) => {
+		if (isSqliteSimulationMode())
+			return fail(400, { error: 'SQLite 시뮬레이션에서 아직 지원하지 않는 작업입니다.' });
 		const outcome = await runPaymentDueNotifyAction(request, locals, notifyParentsPaymentDueEmail);
 		if ('fail' in outcome) return outcome.fail;
 		paymentsRedirect(outcome.notice);
 	},
 
 	notifyPaymentDuePush: async ({ request, locals }) => {
+		if (isSqliteSimulationMode())
+			return fail(400, { error: 'SQLite 시뮬레이션에서 아직 지원하지 않는 작업입니다.' });
 		const outcome = await runPaymentDueNotifyAction(request, locals, notifyParentsPaymentDuePush);
 		if ('fail' in outcome) return outcome.fail;
 		paymentsRedirect(outcome.notice);
@@ -621,7 +635,7 @@ export const actions: Actions = {
 			const depositedAt = String(data.get('depositedAt') ?? '').trim();
 			if (!isYmdSeoulCalendarDate(depositedAt))
 				return fail(400, { error: '입금일이 올바르지 않습니다.' });
-			const actor = simulationFinanceActor(locals.user?.id ?? '');
+			const actor = simulationFinanceActor(locals.user?.id ?? '', locals.simulationAcademyId);
 			if (!actor) return fail(403, { error: '수납 권한이 없습니다.' });
 			simulationCreateDeposit(
 				amount.value,
@@ -665,6 +679,8 @@ export const actions: Actions = {
 	},
 
 	importOpenBankingStubDeposit: async ({ request, locals }) => {
+		if (isSqliteSimulationMode())
+			return fail(400, { error: 'SQLite 시뮬레이션에서 아직 지원하지 않는 작업입니다.' });
 		const rg = gateFinanceAction(locals);
 		if (!rg.ok) return failFromGate(rg);
 		if (process.env.OPEN_BANKING_ENABLED !== 'true') {
@@ -715,6 +731,8 @@ export const actions: Actions = {
 	},
 
 	matchDeposit: async ({ request, locals }) => {
+		if (isSqliteSimulationMode())
+			return fail(400, { error: 'SQLite 시뮬레이션에서 아직 지원하지 않는 작업입니다.' });
 		const rg = gateFinanceAction(locals);
 		if (!rg.ok) return failFromGate(rg);
 		const uid = locals.user?.id;
@@ -811,6 +829,8 @@ export const actions: Actions = {
 	},
 
 	delete: async ({ request, locals }) => {
+		if (isSqliteSimulationMode())
+			return fail(400, { error: 'SQLite 시뮬레이션에서 아직 지원하지 않는 작업입니다.' });
 		const rg = gateFinanceAction(locals);
 		if (!rg.ok) return failFromGate(rg);
 		let academyId;

@@ -7,7 +7,7 @@ import type { AcademyStatus } from '$lib/server/models/academy';
 import { AcademyMembership } from '$lib/server/models/academy-membership';
 import type { AcademyMembershipLocals, AcademyRole } from '$lib/server/rbac';
 import { isSqliteSimulationMode } from '$lib/server/simulation-mode';
-import { simulationUser } from '$lib/simulation/sqlite';
+import { simulationMemberships } from '$lib/simulation/sqlite';
 
 export type AcademyOperationalStatus = 'active' | 'inactive' | 'trial_locked';
 
@@ -74,7 +74,8 @@ export function deriveAcademyOperationalStatus(
 }
 
 export type ResolvedAcademyContext = {
-	academyId: Types.ObjectId;
+	academyId?: Types.ObjectId;
+	simulationAcademyId?: string;
 	membership: AcademyMembershipLocals;
 	/** 스태프 레이아웃 가드·배너용 */
 	academyOperationalStatus: AcademyOperationalStatus;
@@ -136,15 +137,25 @@ export async function resolveActiveAcademyContext(
 	cookieAcademyIdHex: string | undefined
 ): Promise<ResolvedAcademyContext | null> {
 	if (isSqliteSimulationMode()) {
-		const user = simulationUser(userId);
-		if (!user) return null;
+		const rows = simulationMemberships(userId);
+		// A stale explicit selection must not fall back to a different tenant.
+		const row =
+			cookieAcademyIdHex === undefined
+				? (rows.find((r) => r.academyId === 'academy-demo') ?? rows[0])
+				: rows.find((r) => r.academyId === cookieAcademyIdHex);
+		if (!row) return null;
 		return {
-			academyId: new Types.ObjectId('507f1f77bcf86cd799439011'),
-			membership: {
-				role: user.role,
-				linkedTeacherId: user.linkedTeacherId
-			},
-			academyOperationalStatus: 'active'
+			simulationAcademyId: row.academyId,
+			membership: { role: row.role, linkedTeacherId: row.linkedTeacherId },
+			academyOperationalStatus:
+				row.status === 'inactive'
+					? 'inactive'
+					: row.status === 'trial' &&
+						  row.trialEndsAt !== null &&
+						  (!Number.isFinite(Date.parse(row.trialEndsAt)) ||
+								Date.parse(row.trialEndsAt) < Date.now())
+						? 'trial_locked'
+						: 'active'
 		};
 	}
 	await connectDB();
@@ -236,5 +247,38 @@ export async function buildAcademySwitcherData(options: {
 			name: d.name,
 			status: d.status
 		}))
+	};
+}
+
+/** Non-demo simulation paths are admitted only where tenant scope has been implemented. */
+export function simulationRouteAllowed(
+	academyId: string | null | undefined,
+	role: AcademyRole | null,
+	route: string | null
+): boolean {
+	if (route === '/') return true;
+	if (!academyId || !role) return false;
+	if (academyId === 'academy-demo') return true;
+	if (role === 'parent') return false;
+	if (
+		route === '/reports' ||
+		route === '/reports/course-revenue' ||
+		route === '/reports/course-revenue/export'
+	)
+		return true;
+	return route === '/payments' && ['academy_admin', 'office', 'super_admin'].includes(role);
+}
+
+export function buildSimulationAcademySwitcher(
+	userId: string,
+	currentId: string | null | undefined,
+	formAction: string
+): AcademySwitcherData | null {
+	const rows = simulationMemberships(userId);
+	if (rows.length === 0 || (currentId && rows.length < 2)) return null;
+	return {
+		formAction,
+		currentId: currentId ?? '',
+		items: rows.map((row) => ({ id: row.academyId, name: row.academyName, status: row.status }))
 	};
 }
