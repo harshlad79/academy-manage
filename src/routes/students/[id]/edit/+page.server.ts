@@ -21,6 +21,7 @@ import {
 import { dispatchInviteSms, inviteSmsNoticeMessage } from '$lib/server/invite-sms';
 import { ensureDirectoryAccess, failFromGate, gateDirectoryAction } from '$lib/server/rbac';
 import type { Actions, PageServerLoad } from './$types';
+import { sqliteStudentScope, validStudentFields } from '$lib/server/sqlite-student-scope';
 import { isSqliteSimulationMode } from '$lib/server/simulation-mode';
 import { simulationStudent, simulationUpdateStudent } from '$lib/simulation/sqlite';
 
@@ -42,7 +43,9 @@ function editRedirect(studentId: string, notice: string): never {
 export const load: PageServerLoad = async ({ params, locals, url }) => {
 	ensureDirectoryAccess(locals);
 	if (isSqliteSimulationMode()) {
-		const s = simulationStudent(params.id ?? '');
+		const actor = sqliteStudentScope(locals);
+		if (!actor) error(403, '학생 관리 권한이 없습니다.');
+		const s = simulationStudent(actor.academyId, params.id ?? '');
 		if (!s) error(404, '학생을 찾을 수 없습니다.');
 		return {
 			student: {
@@ -55,7 +58,8 @@ export const load: PageServerLoad = async ({ params, locals, url }) => {
 			linkedParents: [],
 			candidateParents: [],
 			pendingParentInvite: null,
-			academyName: '시뮬레이션 학원',
+			academyName: actor.academyName,
+			parentManagementSupported: false,
 			inviteAcceptOrigin: url.origin,
 			noticeMessage: null
 		};
@@ -121,6 +125,7 @@ export const load: PageServerLoad = async ({ params, locals, url }) => {
 			candidateParents,
 			pendingParentInvite,
 			academyName: academy?.name ?? '학원',
+			parentManagementSupported: true,
 			inviteAcceptOrigin: resolveInviteMailOrigin(process.env as InviteMailEnv, url.origin),
 			noticeMessage: inviteMailNoticeMessage(notice) ?? inviteSmsNoticeMessage(notice)
 		};
@@ -204,8 +209,19 @@ export const actions: Actions = {
 				guardianPhone: String(data.get('guardianPhone') ?? '')
 			});
 		if (isSqliteSimulationMode()) {
+			const actor = sqliteStudentScope(locals);
+			if (!actor) return fail(403, { error: '학생 관리 권한이 없습니다.' });
+			if (!validStudentFields(data, ['name', 'grade', 'guardianName', 'guardianPhone']))
+				return fail(400, { error: '허용하지 않는 학생 수정 항목입니다.' });
 			if (
-				!simulationUpdateStudent(params.id ?? '', v.name, v.grade, v.guardianName, v.guardianPhone)
+				!simulationUpdateStudent(
+					actor.academyId,
+					params.id ?? '',
+					v.name,
+					v.grade,
+					v.guardianName,
+					v.guardianPhone
+				)
 			)
 				return fail(404, { error: '해당 학생을 찾지 못했습니다.' });
 			redirect(303, '/students');
@@ -235,6 +251,8 @@ export const actions: Actions = {
 	createParentSmsInvite: async ({ request, params, locals, url }) => {
 		const rg = gateDirectoryAction(locals);
 		if (!rg.ok) return failFromGate(rg);
+		if (isSqliteSimulationMode())
+			return fail(403, { error: 'SQLite 시뮬레이션에서 학부모 초대 및 연결은 지원하지 않습니다.' });
 		if (!params.id || !isOid(params.id)) return fail(400, { error: '잘못된 ID입니다.' });
 		let academyId;
 		try {
@@ -271,6 +289,8 @@ export const actions: Actions = {
 	resendParentSmsInvite: async ({ request, params, locals, url }) => {
 		const rg = gateDirectoryAction(locals);
 		if (!rg.ok) return failFromGate(rg);
+		if (isSqliteSimulationMode())
+			return fail(403, { error: 'SQLite 시뮬레이션에서 학부모 초대 및 연결은 지원하지 않습니다.' });
 		if (!params.id || !isOid(params.id)) return fail(400, { error: '잘못된 ID입니다.' });
 		let academyId;
 		try {
@@ -306,6 +326,8 @@ export const actions: Actions = {
 	linkParent: async ({ request, params, locals }) => {
 		const rg = gateDirectoryAction(locals);
 		if (!rg.ok) return failFromGate(rg);
+		if (isSqliteSimulationMode())
+			return fail(403, { error: 'SQLite 시뮬레이션에서 학부모 초대 및 연결은 지원하지 않습니다.' });
 		if (!params.id || !isOid(params.id)) return fail(400, { error: '잘못된 ID입니다.' });
 		let academyId;
 		try {
@@ -346,6 +368,8 @@ export const actions: Actions = {
 	unlinkParent: async ({ request, params, locals }) => {
 		const rg = gateDirectoryAction(locals);
 		if (!rg.ok) return failFromGate(rg);
+		if (isSqliteSimulationMode())
+			return fail(403, { error: 'SQLite 시뮬레이션에서 학부모 초대 및 연결은 지원하지 않습니다.' });
 		if (!params.id || !isOid(params.id)) return fail(400, { error: '잘못된 ID입니다.' });
 		let academyId;
 		try {

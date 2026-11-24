@@ -11,7 +11,7 @@
 <section>
 	<h1 class="text-2xl font-semibold text-gray-900">학생 관리</h1>
 	<p class="mt-1 text-sm text-gray-500">
-		기본 학원 범위(DEV_ACADEMY_ID) 내 학생입니다. 이름으로 부분 검색할 수 있습니다.
+		활성 학원 범위 내 학생입니다. 이름으로 부분 검색할 수 있습니다.
 	</p>
 
 	{#if data.dbError}

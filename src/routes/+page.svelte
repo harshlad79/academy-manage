@@ -29,9 +29,14 @@
 
 	{#if data.simulationScopeLimited}
 		<p role="status" class="mt-4 rounded border border-amber-200 bg-amber-50 p-3 text-sm">
-			이 학원의 시뮬레이션은 현재 학원 전환, 수납 및 정산 경로만 지원합니다. 다른 업무는 아직 사용할
-			수 없습니다.
+			이 학원의 시뮬레이션은 현재 학원 전환, 학생 관리, 수납 및 정산 경로만 지원합니다. 다른 업무는
+			아직 사용할 수 없습니다.
 		</p>
+		{#if data.navLinks.some((link) => link.href === '/students')}
+			<a href={resolve('/students')} class="mt-4 block rounded border bg-white p-4"
+				>학생 {data.studentCount}명 · 학생 관리 →</a
+			>
+		{/if}
 		{#if data.navLinks.some((link) => link.href === '/payments')}
 			<a href={resolve('/payments')} class="mt-4 block rounded border bg-white p-4"
 				>미납 청구 {data.openInvoiceCount}건 · 합계 {won(data.openInvoiceTotalKrw)} · 수납 →</a

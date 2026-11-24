@@ -340,33 +340,56 @@ export function simulationStudents(academyId: string, query: string) {
 	return rows;
 }
 
-export function simulationCreateStudent(name: string, grade?: string): void {
+export function simulationCreateStudent(academyId: string, name: string, grade?: string): void {
 	ensureSimulationSeed();
 	getDatabase()
 		.prepare('INSERT INTO students (id, academy_id, name, grade) VALUES (?, ?, ?, ?)')
-		.run(`student-${randomUUID()}`, 'academy-demo', name, grade || null);
+		.run(`student-${randomUUID()}`, academyId, name, grade || null);
 }
 
-export function simulationDeleteStudent(id: string): boolean {
+/** No cascade: dependent academic, billing and conversion records must survive. */
+export function simulationDeleteStudent(
+	academyId: string,
+	id: string
+): 'ok' | 'missing' | 'referenced' {
 	ensureSimulationSeed();
 	const db = getDatabase();
-	const enrolled = db
-		.prepare('SELECT COUNT(*) AS count FROM enrollments WHERE academy_id = ? AND student_id = ?')
-		.get('academy-demo', id) as { count: number };
-	if (enrolled.count > 0) return false;
-	const result = db
-		.prepare('DELETE FROM students WHERE academy_id = ? AND id = ?')
-		.run('academy-demo', id);
-	return result.changes > 0;
+	db.exec('BEGIN IMMEDIATE');
+	try {
+		if (!db.prepare('SELECT 1 FROM students WHERE academy_id = ? AND id = ?').get(academyId, id)) {
+			db.exec('COMMIT');
+			return 'missing';
+		}
+		// Student IDs are globally unique. Even inconsistent references must not be orphaned.
+		const referenced = db
+			.prepare(
+				`SELECT 1 FROM enrollments WHERE student_id = ?
+			UNION ALL SELECT 1 FROM invoices WHERE student_id = ?
+			UNION ALL SELECT 1 FROM leads WHERE student_id = ? LIMIT 1`
+			)
+			.get(id, id, id);
+		if (referenced) {
+			db.exec('COMMIT');
+			return 'referenced';
+		}
+		const result = db
+			.prepare('DELETE FROM students WHERE academy_id = ? AND id = ?')
+			.run(academyId, id);
+		db.exec('COMMIT');
+		return result.changes > 0 ? 'ok' : 'missing';
+	} catch (e) {
+		db.exec('ROLLBACK');
+		throw e;
+	}
 }
 
-export function simulationStudent(id: string) {
+export function simulationStudent(academyId: string, id: string) {
 	ensureSimulationSeed();
 	return getDatabase()
 		.prepare(
 			'SELECT id, name, grade, guardian_name AS guardianName, guardian_phone AS guardianPhone FROM students WHERE academy_id = ? AND id = ?'
 		)
-		.get('academy-demo', id) as
+		.get(academyId, id) as
 		| {
 				id: string;
 				name: string;
@@ -378,6 +401,7 @@ export function simulationStudent(id: string) {
 }
 
 export function simulationUpdateStudent(
+	academyId: string,
 	id: string,
 	name: string,
 	grade: string | undefined,
@@ -390,7 +414,7 @@ export function simulationUpdateStudent(
 			.prepare(
 				'UPDATE students SET name = ?, grade = ?, guardian_name = ?, guardian_phone = ? WHERE academy_id = ? AND id = ?'
 			)
-			.run(name, grade || null, guardianName || null, guardianPhone || null, 'academy-demo', id)
+			.run(name, grade || null, guardianName || null, guardianPhone || null, academyId, id)
 			.changes > 0
 	);
 }

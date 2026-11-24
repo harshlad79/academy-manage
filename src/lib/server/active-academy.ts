@@ -266,7 +266,10 @@ export function simulationRouteAllowed(
 		route === '/reports/course-revenue/export'
 	)
 		return true;
-	return route === '/payments' && ['academy_admin', 'office', 'super_admin'].includes(role);
+	return (
+		(route === '/payments' || route === '/students' || route === '/students/[id]/edit') &&
+		['academy_admin', 'office', 'super_admin'].includes(role)
+	);
 }
 
 export function buildSimulationAcademySwitcher(

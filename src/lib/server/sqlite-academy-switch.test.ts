@@ -233,7 +233,7 @@ describe('SQLite selected academy session', () => {
 			return { run, resolve, locals };
 		}
 		for (const route of [
-			'/students',
+			'/students/[id]',
 			'/attendance',
 			'/settings/members',
 			'/p',
@@ -242,6 +242,11 @@ describe('SQLite selected academy session', () => {
 			const attempt = await request(route, 'academy-branch', 'POST');
 			await expect(attempt.run()).rejects.toMatchObject({ status: 403 });
 			expect(attempt.resolve).not.toHaveBeenCalled();
+		}
+		for (const route of ['/students', '/students/[id]/edit']) {
+			const student = await request(route, 'academy-branch');
+			expect((await student.run()).status).toBe(200);
+			expect(student.locals.simulationAcademyId).toBe('academy-branch');
 		}
 		const allowed = await request('/payments', 'academy-branch');
 		expect((await allowed.run()).status).toBe(200);
