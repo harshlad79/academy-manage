@@ -273,7 +273,7 @@ describe('SQLite course directory tenant boundary', () => {
 		for (const route of [
 			'/courses/[id]',
 			'/enrollments/[id]',
-			'/attendance',
+			'/attendance/[id]',
 			'/makeup',
 			'/settings/members'
 		])

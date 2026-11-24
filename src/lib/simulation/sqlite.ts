@@ -2,6 +2,13 @@ import { mkdirSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { dirname, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { isYmdSeoulCalendarDate } from '$lib/server/date-seoul';
+import {
+	normalizeAttendanceReasonForStore,
+	shouldLogAttendanceChange,
+	attendanceStatusLabelKo
+} from '$lib/server/attendance-audit';
+import type { AttendanceStatus } from '$lib/server/models/attendance';
 
 export type SimulationRole = 'super_admin' | 'academy_admin' | 'office' | 'teacher' | 'parent';
 
@@ -101,6 +108,20 @@ function getDatabase(): DatabaseSync {
 			reason TEXT,
 			PRIMARY KEY (enrollment_id, session_date)
 		);
+		CREATE TABLE IF NOT EXISTS attendance_audit (
+			id TEXT PRIMARY KEY,
+			academy_id TEXT NOT NULL REFERENCES academies(id),
+			course_id TEXT NOT NULL,
+			enrollment_id TEXT NOT NULL,
+			session_date TEXT NOT NULL,
+			actor_user_id TEXT NOT NULL,
+			previous_status TEXT NOT NULL,
+			previous_reason TEXT NOT NULL,
+			new_status TEXT NOT NULL,
+			new_reason TEXT NOT NULL,
+			created_at TEXT NOT NULL
+		);
+		CREATE INDEX IF NOT EXISTS attendance_audit_scope ON attendance_audit(academy_id, course_id, session_date, created_at);
 		CREATE TABLE IF NOT EXISTS makeup_sessions (
 			id TEXT PRIMARY KEY,
 			enrollment_id TEXT NOT NULL,
@@ -774,48 +795,219 @@ export function simulationDeleteAnnouncement(id: string): boolean {
 	);
 }
 
-export function simulationAttendanceData(courseId = '', sessionDate = '') {
-	ensureSimulationSeed();
-	const db = getDatabase();
+export type SimulationAttendanceScope = {
+	userId: string;
+	academyId: string;
+	role: SimulationRole;
+	linkedTeacherId: string | null;
+};
+
+type AttendanceRow = {
+	enrollmentId: string;
+	studentName: string;
+	status: AttendanceStatus;
+	reason: string;
+};
+type AttendanceAuditRow = {
+	id: string;
+	createdAt: string;
+	actorUserId: string;
+	studentName: string;
+	changeSummary: string;
+	reasonHint: string | null;
+};
+
+function attendanceStatusValid(status: string): status is AttendanceStatus {
+	return status === 'present' || status === 'late' || status === 'absent';
+}
+
+function attendanceMember(scope: SimulationAttendanceScope) {
+	const member = readSimulationMemberships(scope.userId).find(
+		(row) => row.academyId === scope.academyId
+	);
+	if (
+		!member ||
+		member.role === 'parent' ||
+		member.role !== scope.role ||
+		member.linkedTeacherId !== scope.linkedTeacherId
+	)
+		return null;
+	return member;
+}
+
+// Attendance is scoped through its enrollment FK-like key; both student and course
+// must belong to the same academy. Never infer authority from a requested course ID.
+function attendanceData(
+	db: DatabaseSync,
+	member: SimulationMembership,
+	courseId: string,
+	sessionDate: string
+) {
 	const courses = db
-		.prepare('SELECT id, name FROM courses WHERE academy_id = ? ORDER BY name')
-		.all('academy-demo') as Array<{ id: string; name: string }>;
-	const selected =
-		courseId && courses.some((c) => c.id === courseId) ? courseId : (courses[0]?.id ?? '');
+		.prepare(
+			`SELECT c.id,c.name FROM courses c
+   LEFT JOIN teachers t ON t.id=c.teacher_id AND t.academy_id=c.academy_id
+   WHERE c.academy_id=? AND (c.teacher_id IS NULL OR t.id IS NOT NULL)
+   AND (?=0 OR t.id=?) ORDER BY c.name,c.id`
+		)
+		.all(member.academyId, member.role === 'teacher' ? 1 : 0, member.linkedTeacherId) as Array<{
+		id: string;
+		name: string;
+	}>;
+	const denied = {
+		courses: [],
+		selectedCourseId: '',
+		rows: [] as AttendanceRow[],
+		auditTrail: [] as AttendanceAuditRow[],
+		dbError: '접근 권한이 없습니다.'
+	};
+	if (courseId && !courses.some((c) => c.id === courseId)) return denied;
+	const selectedCourseId = courseId || courses[0]?.id || '';
 	const rows = db
 		.prepare(
-			`SELECT e.id AS enrollmentId, s.name AS studentName, COALESCE(a.status, 'present') AS status, COALESCE(a.reason, '') AS reason
-		FROM enrollments e JOIN students s ON s.id = e.student_id LEFT JOIN attendance a ON a.enrollment_id = e.id AND a.session_date = ?
-		WHERE e.academy_id = ? AND e.course_id = ? ORDER BY s.name`
+			`SELECT e.id AS enrollmentId,s.name AS studentName,COALESCE(a.status,'present') AS status,COALESCE(a.reason,'') AS reason
+   FROM enrollments e
+   JOIN students s ON s.id=e.student_id AND s.academy_id=e.academy_id
+   JOIN courses c ON c.id=e.course_id AND c.academy_id=e.academy_id
+   LEFT JOIN attendance a ON a.enrollment_id=e.id AND a.session_date=?
+   WHERE e.academy_id=? AND e.course_id=? ORDER BY s.name,e.id`
 		)
-		.all(sessionDate, 'academy-demo', selected) as Array<{
-		enrollmentId: string;
+		.all(sessionDate, member.academyId, selectedCourseId) as AttendanceRow[];
+	if (rows.some((row) => !attendanceStatusValid(row.status)))
+		return { ...denied, dbError: '출결 데이터가 올바르지 않습니다.' };
+	const audit = db
+		.prepare(
+			`SELECT a.id,a.created_at AS createdAt,a.actor_user_id AS actorUserId,s.name AS studentName,
+   a.previous_status AS previousStatus,a.previous_reason AS previousReason,a.new_status AS newStatus,a.new_reason AS newReason
+   FROM attendance_audit a
+   JOIN enrollments e ON e.id=a.enrollment_id AND e.academy_id=a.academy_id AND e.course_id=a.course_id
+   JOIN students s ON s.id=e.student_id AND s.academy_id=e.academy_id
+   WHERE a.academy_id=? AND a.course_id=? AND a.session_date=?
+   ORDER BY a.created_at DESC,a.rowid DESC LIMIT 80`
+		)
+		.all(member.academyId, selectedCourseId, sessionDate) as Array<{
+		id: string;
+		createdAt: string;
+		actorUserId: string;
 		studentName: string;
-		status: 'present' | 'absent' | 'late' | 'excused';
-		reason: string;
+		previousStatus: AttendanceStatus;
+		previousReason: string;
+		newStatus: AttendanceStatus;
+		newReason: string;
 	}>;
-	return { courses, selectedCourseId: selected, rows, auditTrail: [] };
+	const auditTrail: AttendanceAuditRow[] = audit
+		.filter((a) => attendanceStatusValid(a.previousStatus) && attendanceStatusValid(a.newStatus))
+		.map((a) => ({
+			id: a.id,
+			createdAt: a.createdAt,
+			actorUserId: a.actorUserId,
+			studentName: a.studentName,
+			changeSummary:
+				attendanceStatusLabelKo(a.previousStatus) + '→' + attendanceStatusLabelKo(a.newStatus),
+			reasonHint:
+				a.previousReason || a.newReason
+					? '[' + (a.previousReason || '—') + ']→[' + (a.newReason || '—') + ']'
+					: null
+		}));
+	return { courses, selectedCourseId, rows, auditTrail, dbError: null as string | null };
+}
+
+export function simulationAttendanceData(
+	scope: SimulationAttendanceScope,
+	courseId: string,
+	sessionDate: string
+) {
+	if (!isYmdSeoulCalendarDate(sessionDate)) return null;
+	ensureSimulationSeed();
+	const db = getDatabase();
+	db.exec('BEGIN');
+	try {
+		const member = attendanceMember(scope);
+		const result = member ? attendanceData(db, member, courseId, sessionDate) : null;
+		db.exec('COMMIT');
+		return result;
+	} catch (error) {
+		db.exec('ROLLBACK');
+		throw error;
+	}
 }
 
 export function simulationSaveAttendance(
+	scope: SimulationAttendanceScope,
 	courseId: string,
 	sessionDate: string,
-	values: Array<{ enrollmentId: string; status: string; reason: string }>
-): boolean {
+	data: FormData
+): 'ok' | 'forbidden' | 'invalid' {
+	if (!courseId || !isYmdSeoulCalendarDate(sessionDate)) return 'invalid';
 	ensureSimulationSeed();
 	const db = getDatabase();
-	for (const value of values) {
+	db.exec('BEGIN IMMEDIATE');
+	try {
+		const member = attendanceMember(scope);
+		const current = member ? attendanceData(db, member, courseId, sessionDate) : null;
+		if (!member || !current || !current.selectedCourseId || current.dbError) {
+			db.exec('ROLLBACK');
+			return 'forbidden';
+		}
+		const allowed = new Set(['courseId', 'sessionDate']);
+		for (const row of current.rows) {
+			allowed.add('status_' + row.enrollmentId);
+			allowed.add('reason_' + row.enrollmentId);
+		}
 		if (
-			!db
-				.prepare('SELECT id FROM enrollments WHERE academy_id = ? AND id = ? AND course_id = ?')
-				.get('academy-demo', value.enrollmentId, courseId)
-		)
-			return false;
-		db.prepare(
+			!current.rows.length ||
+			[...data.entries()].some(
+				([key, value]) =>
+					!allowed.has(key) || typeof value !== 'string' || data.getAll(key).length !== 1
+			)
+		) {
+			db.exec('ROLLBACK');
+			return 'invalid';
+		}
+		const values: Array<{ row: AttendanceRow; status: AttendanceStatus; reason: string }> = [];
+		for (const row of current.rows) {
+			const status = String(data.get('status_' + row.enrollmentId) ?? '').trim();
+			const reason = String(data.get('reason_' + row.enrollmentId) ?? '').trim();
+			if (!attendanceStatusValid(status) || reason.length > 500) {
+				db.exec('ROLLBACK');
+				return 'invalid';
+			}
+			values.push({ row, status, reason: normalizeAttendanceReasonForStore(status, reason) });
+		}
+		const upsert = db.prepare(
 			'INSERT INTO attendance (enrollment_id, session_date, status, reason) VALUES (?, ?, ?, ?) ON CONFLICT(enrollment_id, session_date) DO UPDATE SET status = excluded.status, reason = excluded.reason'
-		).run(value.enrollmentId, sessionDate, value.status, value.reason || null);
+		);
+		const audit = db.prepare(
+			'INSERT INTO attendance_audit(id,academy_id,course_id,enrollment_id,session_date,actor_user_id,previous_status,previous_reason,new_status,new_reason,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)'
+		);
+		for (const { row, status, reason } of values) {
+			const previous = {
+				status: row.status,
+				reason: normalizeAttendanceReasonForStore(row.status, row.reason)
+			};
+			upsert.run(row.enrollmentId, sessionDate, status, reason || null);
+			if (shouldLogAttendanceChange(previous, { status, reason })) {
+				audit.run(
+					randomUUID(),
+					member.academyId,
+					courseId,
+					row.enrollmentId,
+					sessionDate,
+					member.id,
+					previous.status,
+					previous.reason,
+					status,
+					reason,
+					new Date().toISOString()
+				);
+			}
+		}
+		db.exec('COMMIT');
+		return 'ok';
+	} catch (error) {
+		db.exec('ROLLBACK');
+		throw error;
 	}
-	return true;
 }
 
 export function simulationMakeupData(courseId: string, userId: string) {

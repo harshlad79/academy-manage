@@ -1,4 +1,4 @@
-import { fail } from '@sveltejs/kit';
+import { error, fail } from '@sveltejs/kit';
 import {
 	effectiveAttendanceBefore,
 	normalizeAttendanceReasonForStore,
@@ -26,8 +26,8 @@ import { isSqliteSimulationMode } from '$lib/server/simulation-mode';
 import { Types } from 'mongoose';
 import {
 	simulationAttendanceData,
-	simulationCanAccessCourse,
-	simulationSaveAttendance
+	simulationSaveAttendance,
+	type SimulationAttendanceScope
 } from '$lib/simulation/sqlite';
 
 function isOid(id: string) {
@@ -40,6 +40,17 @@ function isAttendanceStatus(s: string): s is AttendanceStatus {
 	return (attendanceStatuses as readonly string[]).includes(s);
 }
 
+function sqliteAttendanceScope(locals: App.Locals): SimulationAttendanceScope | null {
+	const member = locals.academyMembership;
+	if (!locals.user?.id || !locals.simulationAcademyId || !member) return null;
+	return {
+		userId: locals.user.id,
+		academyId: locals.simulationAcademyId,
+		role: member.role,
+		linkedTeacherId: member.linkedTeacherId
+	};
+}
+
 export const load: PageServerLoad = async ({ url, locals }) => {
 	const membership = ensureStaffAcademyMember(locals);
 	const courseId = url.searchParams.get('courseId')?.trim() ?? '';
@@ -47,32 +58,13 @@ export const load: PageServerLoad = async ({ url, locals }) => {
 	const sessionDate =
 		dateParam && isYmdSeoulCalendarDate(dateParam) ? dateParam : formatSeoulDateString();
 	if (isSqliteSimulationMode()) {
-		const userId = locals.user?.id;
-		const courses = simulationAttendanceData('', sessionDate).courses.filter(
-			(course) => userId && simulationCanAccessCourse(userId, course.id)
-		);
-		if (!userId || (courseId && !courses.some((course) => course.id === courseId))) {
-			return {
-				courses: [],
-				selectedCourseId: '',
-				sessionDate,
-				rows: [],
-				auditTrail: [],
-				dbError: '접근 권한이 없습니다.'
-			};
-		}
-		const selectedCourseId = courseId || courses[0]?.id || '';
-		const simulation = selectedCourseId
-			? simulationAttendanceData(selectedCourseId, sessionDate)
-			: { rows: [] };
-		return {
-			...simulation,
-			courses,
-			selectedCourseId,
-			sessionDate,
-			auditTrail: [],
-			dbError: null as string | null
-		};
+		const scope = sqliteAttendanceScope(locals);
+		if (!scope) error(403, '접근 권한이 없습니다.');
+		if (url.searchParams.has('date') && !isYmdSeoulCalendarDate(dateParam))
+			error(400, '날짜가 올바르지 않습니다.');
+		const result = simulationAttendanceData(scope, courseId, sessionDate);
+		if (!result) error(403, '접근 권한이 없습니다.');
+		return { ...result, sessionDate };
 	}
 
 	try {
@@ -234,24 +226,23 @@ export const actions: Actions = {
 	save: async ({ request, locals }) => {
 		let academyId;
 		if (isSqliteSimulationMode()) {
+			const scope = sqliteAttendanceScope(locals);
+			if (!scope) return fail(403, { error: '접근 권한이 없습니다.' });
 			const data = await request.formData();
 			const courseId = String(data.get('courseId') ?? '');
-			if (!locals.user?.id || !simulationCanAccessCourse(locals.user.id, courseId))
-				return fail(403, { error: '담당 클래스 출결만 처리할 수 있습니다.' });
 			const sessionDate = String(data.get('sessionDate') ?? '').trim();
-			if (!courseId) return fail(400, { error: '클래스를 선택하세요.' });
-			if (!isYmdSeoulCalendarDate(sessionDate))
-				return fail(400, { error: '날짜가 올바르지 않습니다.' });
-			const simulation = simulationAttendanceData(courseId, sessionDate);
-			const values = simulation.rows.map((row) => ({
-				enrollmentId: row.enrollmentId,
-				status: String(data.get(`status_${row.enrollmentId}`) ?? row.status),
-				reason: String(data.get(`reason_${row.enrollmentId}`) ?? '')
-			}));
-			if (!simulationSaveAttendance(courseId, sessionDate, values))
-				return fail(400, { error: '출결 대상을 찾을 수 없습니다.' });
-			return { success: true as const };
+			if (!courseId || !isYmdSeoulCalendarDate(sessionDate))
+				return fail(400, { error: '클래스 또는 날짜가 올바르지 않습니다.' });
+			try {
+				const result = simulationSaveAttendance(scope, courseId, sessionDate, data);
+				if (result === 'forbidden') return fail(403, { error: '접근 권한이 없습니다.' });
+				if (result === 'invalid') return fail(400, { error: '출결 입력이 올바르지 않습니다.' });
+				return { success: true as const };
+			} catch {
+				return fail(500, { error: '출결을 저장하지 못했습니다.' });
+			}
 		}
+
 		try {
 			({ academyId } = await withAcademyScope());
 		} catch {

@@ -258,6 +258,8 @@ export function simulationRouteAllowed(
 ): boolean {
 	if (route === '/') return true;
 	if (!academyId || !role) return false;
+	if (route === '/attendance')
+		return ['academy_admin', 'office', 'super_admin', 'teacher'].includes(role);
 	if (academyId === 'academy-demo') return true;
 	if (role === 'parent') return false;
 	if (

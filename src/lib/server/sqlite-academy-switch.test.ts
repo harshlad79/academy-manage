@@ -237,7 +237,7 @@ describe('SQLite selected academy session', () => {
 			'/teachers/[id]',
 			'/courses/[id]',
 			'/enrollments/[id]',
-			'/attendance',
+			'/attendance/[id]',
 			'/settings/members',
 			'/p',
 			'/platform/academies'

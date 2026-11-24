@@ -254,7 +254,13 @@ describe('SQLite enrollment directory tenant boundary', () => {
 		const actor = await context();
 		expect(simulationRouteAllowed('branch-teachers', 'office', '/enrollments')).toBe(true);
 		expect(simulationRouteAllowed('branch-teachers', 'teacher', '/enrollments')).toBe(false);
-		for (const route of ['/enrollments/[id]', '/attendance', '/makeups', '/settings/members', '/p'])
+		for (const route of [
+			'/enrollments/[id]',
+			'/attendance/[id]',
+			'/makeups',
+			'/settings/members',
+			'/p'
+		])
 			expect(simulationRouteAllowed('branch-teachers', 'office', route)).toBe(false);
 		const menu = await layout({
 			locals: actor,
