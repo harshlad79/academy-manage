@@ -1,10 +1,15 @@
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { render } from 'svelte/server';
+import Page from '../../routes/makeups/+page.svelte';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import * as sim from '$lib/simulation/sqlite';
 import { load } from '../../routes/makeups/+page.server';
+
+vi.mock('$app/paths', () => ({ resolve: (path: string) => path }));
+vi.mock('$app/forms', () => ({ enhance: () => ({ destroy() {} }) }));
 
 vi.mock('$lib/server/simulation-mode', () => ({ isSqliteSimulationMode: () => true }));
 vi.mock('$lib/server/academy-scope', () => ({
@@ -154,4 +159,41 @@ describe('SQLite makeup read scope (PRD §6.1, §6.5, §8)', () => {
 			expect(ids(filtered.enrollmentOptions)).toEqual(['enrollment-other']);
 		}
 	);
+});
+
+describe('makeup form Seoul calendar default (PRD §3)', () => {
+	afterEach(() => vi.useRealTimers());
+
+	function defaultDate(data: Awaited<ReturnType<typeof readMakeup>>, success = false) {
+		const { body } = render(Page, {
+			props: {
+				data: { ...data, navLinks: [] },
+				form: success ? { success: true } : undefined
+			} as never
+		});
+		const input = body.match(/<input\b[^>]*id="sessionDate"[^>]*>/)?.[0];
+		expect(input).toBeDefined();
+		expect(input).toContain('type="date"');
+		return input?.match(/\bvalue="([^"]+)"/)?.[1];
+	}
+
+	it.each([
+		['2026-11-24T14:59:59.999Z', '2026-11-24'],
+		['2026-11-24T15:00:00.000Z', '2026-11-25'],
+		['2026-11-24T21:55:00.000Z', '2026-11-25'],
+		['2026-11-25T03:00:00.000Z', '2026-11-25']
+	])('renders the actual form at %s with Seoul date %s', async (instant, expected) => {
+		vi.useFakeTimers({ toFake: ['Date'] });
+		vi.setSystemTime(new Date(instant));
+		expect(defaultDate(await readMakeup('testuser'))).toBe(expected);
+	});
+
+	it('keeps the loaded default across a render-time midnight and refreshes the success form', async () => {
+		vi.useFakeTimers({ toFake: ['Date'] });
+		vi.setSystemTime(new Date('2026-11-24T14:59:59.999Z'));
+		const initial = await readMakeup('testuser');
+		vi.setSystemTime(new Date('2026-11-25T00:00:00.000Z'));
+		expect(defaultDate(initial)).toBe('2026-11-24');
+		expect(defaultDate(await readMakeup('testuser'), true)).toBe('2026-11-25');
+	});
 });

@@ -6,8 +6,6 @@
 	type FormFlash = { error?: string; success?: boolean };
 
 	let { data, form }: { data: PageData; form?: FormFlash } = $props();
-
-	const today = new Date().toISOString().slice(0, 10);
 </script>
 
 <section>
@@ -96,7 +94,8 @@
 							name="sessionDate"
 							type="date"
 							required
-							value={today}
+							value={data.today}
+							defaultValue={data.today}
 							class="mt-1 rounded-md border border-gray-300 px-3 py-2 text-sm shadow-sm focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500"
 						/>
 					</div>

@@ -1,6 +1,6 @@
 import { error, fail } from '@sveltejs/kit';
 import { withAcademyScope } from '$lib/server/academy-scope';
-import { isYmdSeoulCalendarDate } from '$lib/server/date-seoul';
+import { formatSeoulDateString, isYmdSeoulCalendarDate } from '$lib/server/date-seoul';
 import { Course } from '$lib/server/models/course';
 import { Enrollment } from '$lib/server/models/enrollment';
 import { MakeupSession } from '$lib/server/models/makeup-session';
@@ -57,13 +57,14 @@ function validMakeupFields(data: FormData, allowed: string[]): boolean {
 
 export const load: PageServerLoad = async ({ url, locals }) => {
 	const membership = ensureStaffAcademyMember(locals);
+	const today = formatSeoulDateString();
 	const courseFilterParam = url.searchParams.get('courseId')?.trim() ?? '';
 	if (isSqliteSimulationMode()) {
 		const scope = sqliteMakeupScope(locals);
 		if (!scope) error(403, '접근 권한이 없습니다.');
 		const result = simulationMakeupData(courseFilterParam, scope);
 		if (!result) error(403, '접근 권한이 없습니다.');
-		return result;
+		return { ...result, today };
 	}
 
 	try {
@@ -90,6 +91,7 @@ export const load: PageServerLoad = async ({ url, locals }) => {
 		// Preserve the existing elevated malformed-filter fallback.
 		if (courseFilterParam && !selected && (!elevated || isOid(courseFilterParam))) {
 			return {
+				today,
 				rows: [],
 				courses: [],
 				courseFilterId: courseFilterParam,
@@ -100,6 +102,7 @@ export const load: PageServerLoad = async ({ url, locals }) => {
 
 		const courseIds = selected ? [selected._id] : courseRows.map((c) => c._id);
 		const empty = {
+			today,
 			rows: [],
 			courses,
 			courseFilterId: courseFilterParam,
@@ -163,6 +166,7 @@ export const load: PageServerLoad = async ({ url, locals }) => {
 		});
 
 		return {
+			today,
 			rows,
 			courses,
 			courseFilterId: courseFilterParam,
@@ -172,6 +176,7 @@ export const load: PageServerLoad = async ({ url, locals }) => {
 	} catch (e) {
 		console.error('[makeups load]', e);
 		return {
+			today,
 			rows: [] as {
 				id: string;
 				studentName: string;
