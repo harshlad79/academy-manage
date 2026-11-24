@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { error, fail, redirect } from '@sveltejs/kit';
 import { withAcademyScope } from '$lib/server/academy-scope';
 import {
@@ -186,6 +187,14 @@ export const load: PageServerLoad = async ({ url, locals }) => {
 		const simulation = simulationPaymentsData(statusFilter, actor.academyId);
 		return {
 			...simulation,
+			partialReceiptKeys:
+				actor.role === 'academy_admin' || actor.role === 'office'
+					? Object.fromEntries(
+							simulation.rows
+								.filter((row) => row.status === 'open' && row.remainingKrw > 0)
+								.map((row) => [row.id, randomUUID()])
+						)
+					: null,
 			statusFilter,
 			defaultDueDate: formatSeoulDateString(),
 			dbError: null as string | null,
@@ -300,6 +309,7 @@ export const load: PageServerLoad = async ({ url, locals }) => {
 			: [];
 		return {
 			rows,
+			partialReceiptKeys: null,
 			matchingLines,
 			pendingDeposits,
 			recentPayments,
@@ -321,6 +331,7 @@ export const load: PageServerLoad = async ({ url, locals }) => {
 		const defaultMonthCatch = formatSeoulYearMonth();
 		return {
 			rows: [] as PaymentsInvoiceRow[],
+			partialReceiptKeys: null,
 			matchingLines: [] as PaymentsInvoiceRow[],
 			pendingDeposits: [] as {
 				id: string;
@@ -449,6 +460,20 @@ export const actions: Actions = {
 			if (!uid) return fail(401, { error: '로그인이 필요합니다.' });
 			const raw = data.get('amountKrw');
 			const key = data.get('requestId');
+			// Echo only bounded submitted values, never a lookup result. The page renders
+			// a retry only for a currently visible, authorized open invoice.
+			const retry =
+				typeof raw === 'string' &&
+				raw.length <= 32 &&
+				typeof key === 'string' &&
+				/^[A-Za-z0-9_-]{1,128}$/.test(key) &&
+				id.length <= 256 &&
+				data.getAll('id').length === 1 &&
+				data.getAll('amountKrw').length === 1 &&
+				data.getAll('requestId').length === 1
+					? { partialReceiptRetry: { id, amountKrw: raw, requestId: key } }
+					: {};
+
 			if (
 				data.getAll('amountKrw').length > 1 ||
 				data.getAll('requestId').length > 1 ||
@@ -457,7 +482,7 @@ export const actions: Actions = {
 				(raw !== null && (typeof raw !== 'string' || !/^[0-9]+$/.test(raw))) ||
 				(key !== null && typeof key !== 'string')
 			)
-				return fail(400, { error: '수납 입력이 올바르지 않습니다.' });
+				return fail(400, { error: '수납 입력이 올바르지 않습니다.', ...retry });
 			try {
 				const result = simulationMarkInvoicePaid(
 					id,
@@ -469,11 +494,18 @@ export const actions: Actions = {
 				if (result === 'missing') return fail(404, { error: '청구를 찾지 못했습니다.' });
 				if (result === 'paid') return fail(400, { error: '이미 처리된 청구입니다.' });
 				if (result === 'invalid')
-					return fail(400, { error: '수납 금액 또는 요청이 올바르지 않습니다.' });
-				if (result === 'conflict') return fail(409, { error: '이미 사용한 수납 요청입니다.' });
+					return fail(400, { error: '수납 금액 또는 요청이 올바르지 않습니다.', ...retry });
+				if (result === 'conflict')
+					return fail(409, {
+						error: '이미 사용한 수납 요청입니다. 수납 이력을 확인한 뒤 새 요청을 시작하세요.',
+						...retry
+					});
 				return { success: true as const };
 			} catch {
-				return fail(500, { error: '수납 기록 저장에 실패했습니다. 다시 시도하세요.' });
+				return fail(500, {
+					error: '수납 기록 저장에 실패했습니다. 같은 요청으로 다시 시도하세요.',
+					...retry
+				});
 			}
 		}
 		if (data.has('amountKrw') || data.has('requestId'))

@@ -1,9 +1,14 @@
 <script lang="ts">
 	import { enhance } from '$app/forms';
 	import { resolve } from '$app/paths';
+	import ManualReceiptForm from '$lib/components/ManualReceiptForm.svelte';
 	import type { PageData } from './$types';
 
-	type FormFlash = { error?: string; success?: boolean };
+	type FormFlash = {
+		error?: string;
+		success?: boolean;
+		partialReceiptRetry?: { id: string; amountKrw: string; requestId: string };
+	};
 
 	let { data, form }: { data: PageData; form?: FormFlash } = $props();
 
@@ -41,6 +46,7 @@
 		{#if form?.success}
 			<p
 				class="mt-4 rounded-md border border-green-200 bg-green-50 px-4 py-3 text-sm text-green-900"
+				role="status"
 			>
 				반영했습니다.
 			</p>
@@ -369,7 +375,7 @@
 			</div>
 		{/if}
 
-		<div class="mt-6 overflow-hidden rounded-lg border border-gray-200 bg-white shadow-sm">
+		<div class="mt-6 overflow-x-auto rounded-lg border border-gray-200 bg-white shadow-sm">
 			<table class="min-w-full divide-y divide-gray-200 text-left text-sm">
 				<thead class="bg-gray-50">
 					<tr>
@@ -388,13 +394,23 @@
 							<td class="px-4 py-3 text-gray-900">{row.studentName}</td>
 							<td class="px-4 py-3 text-gray-600">{row.courseName}</td>
 							<td class="px-4 py-3 text-gray-600">{row.description}</td>
-							<td class="px-4 py-3 font-medium text-gray-900">{won(row.amountKrw)}</td>
+							<td class="px-4 py-3 font-medium text-gray-900">
+								{won(row.amountKrw)}
+								{#if 'receivedKrw' in row && 'remainingKrw' in row}
+									<div class="mt-1 text-xs font-normal text-gray-600">
+										누적 수납 {won(row.receivedKrw)}
+									</div>
+									<div class="text-xs font-normal text-gray-600">
+										남은 금액 {won(row.remainingKrw)}
+									</div>
+								{/if}
+							</td>
 							<td class="px-4 py-3 text-gray-600">{row.dueDate}</td>
 							<td class="px-4 py-3">
 								{#if row.status === 'open'}
 									<span
 										class="rounded-full bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-900"
-										>미납</span
+										>{'receivedKrw' in row && row.receivedKrw > 0 ? '부분 수납' : '미납'}</span
 									>
 								{:else}
 									<span
@@ -409,15 +425,24 @@
 							<td class="px-4 py-3">
 								<div class="flex flex-wrap items-center gap-2">
 									{#if row.status === 'open'}
-										<form method="POST" action="?/markPaid">
-											<input type="hidden" name="id" value={row.id} />
-											<button
-												type="submit"
-												class="text-sm font-medium text-indigo-600 hover:text-indigo-800"
-											>
-												납부 처리
-											</button>
-										</form>
+										{#if data.partialReceiptKeys?.[row.id] && 'remainingKrw' in row && row.remainingKrw > 0}
+											<ManualReceiptForm
+												invoiceId={row.id}
+												remainingKrw={row.remainingKrw}
+												requestId={data.partialReceiptKeys[row.id]}
+												retry={form?.partialReceiptRetry}
+											/>
+										{:else}
+											<form method="POST" action="?/markPaid">
+												<input type="hidden" name="id" value={row.id} />
+												<button
+													type="submit"
+													class="text-sm font-medium text-indigo-600 hover:text-indigo-800"
+												>
+													{'receivedKrw' in row && row.receivedKrw > 0 ? '잔액 완납' : '납부 처리'}
+												</button>
+											</form>
+										{/if}
 										<form method="POST" action="?/notifyPaymentDue">
 											<input type="hidden" name="id" value={row.id} />
 											<button
