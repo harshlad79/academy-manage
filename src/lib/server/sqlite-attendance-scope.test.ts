@@ -303,7 +303,7 @@ describe('SQLite attendance tenant boundary', () => {
 		for (const role of ['office', 'teacher', 'academy_admin', 'super_admin'] as const)
 			expect(simulationRouteAllowed('branch-teachers', role, '/attendance')).toBe(true);
 		expect(simulationRouteAllowed('branch-teachers', 'parent', '/attendance')).toBe(false);
-		for (const route of ['/attendance/[id]', '/makeups', '/settings/members', '/p'])
+		for (const route of ['/attendance/[id]', '/makeups/[id]', '/settings/members', '/p'])
 			expect(simulationRouteAllowed('branch-teachers', 'office', route)).toBe(false);
 		const menu = await layout({
 			locals: await context('branch-teachers', 'teacher-demo'),

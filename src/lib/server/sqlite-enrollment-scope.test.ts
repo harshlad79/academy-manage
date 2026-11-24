@@ -257,7 +257,7 @@ describe('SQLite enrollment directory tenant boundary', () => {
 		for (const route of [
 			'/enrollments/[id]',
 			'/attendance/[id]',
-			'/makeups',
+			'/makeups/[id]',
 			'/settings/members',
 			'/p'
 		])

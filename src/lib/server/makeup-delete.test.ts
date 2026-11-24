@@ -56,6 +56,7 @@ function localsFor(actorId: string | null): App.Locals {
 				}
 			: null,
 		session: null,
+		simulationAcademyId: actor?.academyId ?? null,
 		academyMembership: actor ? { role: actor.role, linkedTeacherId: actor.linkedTeacherId } : null
 	};
 }
@@ -124,6 +125,18 @@ beforeAll(() => {
 		db.close();
 	}
 });
+
+function scopeFor(actorId: string): sim.SimulationMakeupScope | null {
+	const actor = sim.simulationUser(actorId);
+	return actor
+		? {
+				userId: actor.id,
+				academyId: actor.academyId,
+				role: actor.role,
+				linkedTeacherId: actor.linkedTeacherId
+			}
+		: null;
+}
 
 function makeupRow(db: DatabaseSync, id: string) {
 	return db
@@ -228,7 +241,7 @@ describe('R3 SQLite makeup delete positive and tenant boundaries', () => {
 			const id = 'r3-direct-' + actorId;
 			await withMakeup(id, 'enrollment-other', async (db) => {
 				const before = makeupRow(db, id);
-				expect(sim.simulationDeleteMakeup(id, actorId)).toBe('forbidden');
+				expect(sim.simulationDeleteMakeup(id, scopeFor(actorId))).toBe('forbidden');
 				expect(makeupRow(db, id)).toEqual(before);
 			});
 		}
@@ -246,7 +259,9 @@ describe('R3 SQLite makeup delete positive and tenant boundaries', () => {
 
 	it('permits direct SQLite boundary deletion for an authorized actor only', async () => {
 		await withMakeup('r3-direct-allowed', 'enrollment-1', async (db) => {
-			expect(sim.simulationDeleteMakeup('r3-direct-allowed', 'teacher-demo')).toBe('deleted');
+			expect(sim.simulationDeleteMakeup('r3-direct-allowed', scopeFor('teacher-demo'))).toBe(
+				'deleted'
+			);
 			expect(makeupRow(db, 'r3-direct-allowed')).toBeUndefined();
 		});
 	});

@@ -1010,8 +1010,44 @@ export function simulationSaveAttendance(
 	}
 }
 
-export function simulationMakeupData(courseId: string, userId: string) {
-	const user = simulationUser(userId);
+export type SimulationMakeupScope = SimulationAttendanceScope;
+
+// A makeup session inherits its academy through the enrollment. Require the
+// student, course and assigned teacher (if present) to agree with that academy.
+const makeupEnrollmentJoins = `
+ JOIN students s ON s.id=e.student_id AND s.academy_id=e.academy_id
+ JOIN courses c ON c.id=e.course_id AND c.academy_id=e.academy_id
+ LEFT JOIN teachers t ON t.id=c.teacher_id AND t.academy_id=c.academy_id
+`;
+const makeupEnrollmentPredicate = `
+ e.academy_id=? AND (c.teacher_id IS NULL OR t.id IS NOT NULL)
+ AND (?=0 OR t.id=?)
+`;
+
+function makeupScopeParams(member: SimulationMembership): [string, number, string | null] {
+	return [member.academyId, member.role === 'teacher' ? 1 : 0, member.linkedTeacherId];
+}
+
+function makeupEnrollmentAllowed(
+	db: DatabaseSync,
+	member: SimulationMembership,
+	enrollmentId: string
+): boolean {
+	return Boolean(
+		db
+			.prepare(
+				`SELECT 1 FROM enrollments e ${makeupEnrollmentJoins}
+ WHERE ${makeupEnrollmentPredicate} AND e.id=?`
+			)
+			.get(...makeupScopeParams(member), enrollmentId)
+	);
+}
+
+function makeupMember(scope: SimulationMakeupScope | null | undefined) {
+	return scope?.userId && scope.academyId ? attendanceMember(scope) : null;
+}
+
+export function simulationMakeupData(courseId: string, scope: SimulationMakeupScope) {
 	const denied = {
 		rows: [],
 		courses: [],
@@ -1019,121 +1055,143 @@ export function simulationMakeupData(courseId: string, userId: string) {
 		enrollmentOptions: [],
 		dbError: '접근 권한이 없습니다.'
 	};
-	if (!user || user.role === 'parent') return denied;
-
+	ensureSimulationSeed();
 	const db = getDatabase();
-	const teacherOnly = user.role === 'teacher' ? 1 : 0;
-	const courses = db
-		.prepare(
-			'SELECT id, name FROM courses WHERE academy_id = ? AND (? = 0 OR teacher_id = ?) ORDER BY name'
-		)
-		.all(user.academyId, teacherOnly, user.linkedTeacherId) as Array<{ id: string; name: string }>;
-	const selected = courseId && courses.some((c) => c.id === courseId) ? courseId : '';
-	if (teacherOnly && courseId && !selected) return denied;
-	const enrollmentOptions = db
-		.prepare(
-			`SELECT e.id AS id, s.name || ' · ' || c.name AS label
-			 FROM enrollments e JOIN students s ON s.id = e.student_id
-			 JOIN courses c ON c.id = e.course_id AND c.academy_id = e.academy_id
-			 WHERE e.academy_id = ? AND (? = 0 OR c.teacher_id = ?)
-			 AND (? = '' OR e.course_id = ?) ORDER BY label`
-		)
-		.all(user.academyId, teacherOnly, user.linkedTeacherId, selected, selected) as Array<{
-		id: string;
-		label: string;
-	}>;
-	const rows = db
-		.prepare(
-			`SELECT m.id, m.session_date AS sessionDate, m.session_time AS sessionTime, m.description, s.name AS studentName, c.name AS courseName
-			 FROM makeup_sessions m JOIN enrollments e ON e.id = m.enrollment_id
-			 JOIN students s ON s.id = e.student_id
-			 JOIN courses c ON c.id = e.course_id AND c.academy_id = e.academy_id
-			 WHERE e.academy_id = ? AND (? = 0 OR c.teacher_id = ?)
-			 AND (? = '' OR e.course_id = ?) ORDER BY m.session_date DESC`
-		)
-		.all(user.academyId, teacherOnly, user.linkedTeacherId, selected, selected) as Array<{
-		id: string;
-		sessionDate: string;
-		sessionTime: string | null;
-		description: string;
-		studentName: string;
-		courseName: string;
-	}>;
-	return {
-		rows,
-		courses,
-		courseFilterId: courseId,
-		enrollmentOptions,
-		dbError: null as string | null
-	};
+	db.exec('BEGIN');
+	try {
+		const member = makeupMember(scope);
+		if (!member) {
+			db.exec('COMMIT');
+			return null;
+		}
+		const params = makeupScopeParams(member);
+		const courses = db
+			.prepare(
+				`SELECT c.id,c.name FROM courses c
+   LEFT JOIN teachers t ON t.id=c.teacher_id AND t.academy_id=c.academy_id
+   WHERE c.academy_id=? AND (c.teacher_id IS NULL OR t.id IS NOT NULL)
+   AND (?=0 OR t.id=?) ORDER BY c.name,c.id`
+			)
+			.all(...params) as Array<{ id: string; name: string }>;
+		if (courseId && !courses.some((c) => c.id === courseId)) {
+			db.exec('COMMIT');
+			return denied;
+		}
+		const enrollmentOptions = db
+			.prepare(
+				`SELECT e.id AS id,s.name||' · '||c.name AS label
+   FROM enrollments e ${makeupEnrollmentJoins}
+   WHERE ${makeupEnrollmentPredicate} AND (?='' OR e.course_id=?) ORDER BY label,e.id`
+			)
+			.all(...params, courseId, courseId) as Array<{ id: string; label: string }>;
+		const rows = db
+			.prepare(
+				`SELECT m.id,m.session_date AS sessionDate,m.session_time AS sessionTime,
+   m.description,s.name AS studentName,c.name AS courseName
+   FROM makeup_sessions m JOIN enrollments e ON e.id=m.enrollment_id ${makeupEnrollmentJoins}
+   WHERE ${makeupEnrollmentPredicate} AND (?='' OR e.course_id=?)
+   ORDER BY m.session_date DESC,m.session_time DESC,m.id`
+			)
+			.all(...params, courseId, courseId) as Array<{
+			id: string;
+			sessionDate: string;
+			sessionTime: string | null;
+			description: string;
+			studentName: string;
+			courseName: string;
+		}>;
+		db.exec('COMMIT');
+		return {
+			rows,
+			courses,
+			courseFilterId: courseId,
+			enrollmentOptions,
+			dbError: null as string | null
+		};
+	} catch (error) {
+		db.exec('ROLLBACK');
+		throw error;
+	}
 }
 
 export function simulationCreateMakeup(
+	scope: SimulationMakeupScope,
 	enrollmentId: string,
 	sessionDate: string,
 	sessionTime: string,
 	description: string
-): boolean {
+): 'created' | 'forbidden' | 'invalid' {
+	sessionTime = sessionTime.trim();
+	description = description.trim();
+	const time = sessionTime.match(/^(\d{1,2}):(\d{2})$/);
+	if (
+		!enrollmentId ||
+		!isYmdSeoulCalendarDate(sessionDate) ||
+		!description ||
+		description.length > 2000 ||
+		(sessionTime && (!time || Number(time[1]) > 23 || Number(time[2]) > 59))
+	)
+		return 'invalid';
 	ensureSimulationSeed();
 	const db = getDatabase();
-	if (
-		!db
-			.prepare('SELECT id FROM enrollments WHERE academy_id = ? AND id = ?')
-			.get('academy-demo', enrollmentId)
-	)
-		return false;
-	db.prepare(
-		'INSERT INTO makeup_sessions (id, enrollment_id, session_date, session_time, description) VALUES (?, ?, ?, ?, ?)'
-	).run(`makeup-${randomUUID()}`, enrollmentId, sessionDate, sessionTime || null, description);
-	return true;
+	// Serialize persisted membership and relationship checks with the insert.
+	db.exec('BEGIN IMMEDIATE');
+	try {
+		const member = makeupMember(scope);
+		if (!member || !makeupEnrollmentAllowed(db, member, enrollmentId)) {
+			db.exec('COMMIT');
+			return 'forbidden';
+		}
+		db.prepare(
+			'INSERT INTO makeup_sessions (id,enrollment_id,session_date,session_time,description) VALUES (?,?,?,?,?)'
+		).run(`makeup-${randomUUID()}`, enrollmentId, sessionDate, sessionTime || null, description);
+		db.exec('COMMIT');
+		return 'created';
+	} catch (error) {
+		db.exec('ROLLBACK');
+		throw error;
+	}
 }
 
 export function simulationDeleteMakeup(
 	id: string,
-	actorId: string
+	scope: SimulationMakeupScope | null
 ): 'deleted' | 'forbidden' | 'not_found' {
-	const actor = actorId ? simulationUser(actorId) : null;
-	if (
-		!actor ||
-		(actor.role !== 'teacher' &&
-			actor.role !== 'super_admin' &&
-			actor.role !== 'academy_admin' &&
-			actor.role !== 'office')
-	)
-		return 'forbidden';
-
+	ensureSimulationSeed();
 	const db = getDatabase();
-	const row = db
-		.prepare(
-			'SELECT m.enrollment_id AS enrollmentId, e.academy_id AS academyId ' +
-				'FROM makeup_sessions m JOIN enrollments e ON e.id = m.enrollment_id WHERE m.id = ?'
-		)
-		.get(id) as { enrollmentId: string; academyId: string } | undefined;
-	// Match the Mongo academy-scoped lookup: foreign and missing IDs are indistinguishable.
-	if (!row || row.academyId !== actor.academyId) return 'not_found';
-	if (!simulationCanAccessEnrollment(actorId, row.enrollmentId)) return 'forbidden';
-
-	// Recheck scope in the DELETE itself: a concurrent membership, class or
-	// enrollment change must never turn an earlier authorization into a write.
-	const deleted = db
-		.prepare(
-			`DELETE FROM makeup_sessions
-			 WHERE id = ? AND enrollment_id = ?
-			 AND EXISTS (
-				 SELECT 1 FROM enrollments e
-				 JOIN courses c ON c.id = e.course_id AND c.academy_id = e.academy_id
-				 JOIN memberships m ON m.user_id = ? AND m.academy_id = e.academy_id
-				 JOIN users u ON u.id = m.user_id
-				 WHERE e.id = makeup_sessions.enrollment_id AND e.academy_id = ?
-				 AND (
-					 m.role IN ('super_admin', 'academy_admin', 'office')
-					 OR (m.role = 'teacher' AND m.linked_teacher_id IS NOT NULL
-					     AND c.teacher_id = m.linked_teacher_id)
-				 )
-			 )`
-		)
-		.run(id, row.enrollmentId, actorId, actor.academyId).changes;
-	return deleted > 0 ? 'deleted' : 'forbidden';
+	// BEGIN IMMEDIATE retains the previous delete's TOCTOU protection: no
+	// concurrent membership, enrollment or assignment writer can interleave.
+	db.exec('BEGIN IMMEDIATE');
+	try {
+		const member = makeupMember(scope);
+		if (!member) {
+			db.exec('COMMIT');
+			return 'forbidden';
+		}
+		const row = db
+			.prepare(
+				`SELECT m.enrollment_id AS enrollmentId FROM makeup_sessions m
+   JOIN enrollments e ON e.id=m.enrollment_id WHERE m.id=? AND e.academy_id=?`
+			)
+			.get(id, member.academyId) as { enrollmentId: string } | undefined;
+		// A foreign or absent ID must remain indistinguishable.
+		if (!row) {
+			db.exec('COMMIT');
+			return 'not_found';
+		}
+		if (!makeupEnrollmentAllowed(db, member, row.enrollmentId)) {
+			db.exec('COMMIT');
+			return 'forbidden';
+		}
+		const deleted = db
+			.prepare('DELETE FROM makeup_sessions WHERE id=? AND enrollment_id=?')
+			.run(id, row.enrollmentId).changes;
+		db.exec('COMMIT');
+		return deleted > 0 ? 'deleted' : 'not_found';
+	} catch (error) {
+		db.exec('ROLLBACK');
+		throw error;
+	}
 }
 
 export function simulationLeads(statusFilter = '') {

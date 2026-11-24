@@ -1,4 +1,4 @@
-import { fail } from '@sveltejs/kit';
+import { error, fail } from '@sveltejs/kit';
 import { withAcademyScope } from '$lib/server/academy-scope';
 import { isYmdSeoulCalendarDate } from '$lib/server/date-seoul';
 import { Course } from '$lib/server/models/course';
@@ -18,7 +18,7 @@ import {
 	simulationCreateMakeup,
 	simulationDeleteMakeup,
 	simulationMakeupData,
-	simulationCanAccessEnrollment
+	type SimulationMakeupScope
 } from '$lib/simulation/sqlite';
 
 function isOid(id: string) {
@@ -37,11 +37,33 @@ function validOptionalTime(s: string): boolean {
 	return h >= 0 && h <= 23 && min >= 0 && min <= 59;
 }
 
+function sqliteMakeupScope(locals: App.Locals): SimulationMakeupScope | null {
+	const member = locals.academyMembership;
+	if (!locals.user?.id || !locals.simulationAcademyId || !member) return null;
+	return {
+		userId: locals.user.id,
+		academyId: locals.simulationAcademyId,
+		role: member.role,
+		linkedTeacherId: member.linkedTeacherId
+	};
+}
+
+function validMakeupFields(data: FormData, allowed: string[]): boolean {
+	return [...data.entries()].every(
+		([key, value]) =>
+			allowed.includes(key) && typeof value === 'string' && data.getAll(key).length === 1
+	);
+}
+
 export const load: PageServerLoad = async ({ url, locals }) => {
 	const membership = ensureStaffAcademyMember(locals);
 	const courseFilterParam = url.searchParams.get('courseId')?.trim() ?? '';
 	if (isSqliteSimulationMode()) {
-		return simulationMakeupData(courseFilterParam, locals.user?.id ?? '');
+		const scope = sqliteMakeupScope(locals);
+		if (!scope) error(403, '접근 권한이 없습니다.');
+		const result = simulationMakeupData(courseFilterParam, scope);
+		if (!result) error(403, '접근 권한이 없습니다.');
+		return result;
 	}
 
 	try {
@@ -182,22 +204,37 @@ export const actions: Actions = {
 	create: async ({ request, locals }) => {
 		let academyId;
 		if (isSqliteSimulationMode()) {
+			const scope = sqliteMakeupScope(locals);
+			if (!scope) return fail(403, { error: '담당 수강만 처리할 수 있습니다.' });
 			const data = await request.formData();
-			const enrollmentId = String(data.get('enrollmentId') ?? '');
+			if (!validMakeupFields(data, ['enrollmentId', 'sessionDate', 'sessionTime', 'description']))
+				return fail(400, { error: '보강 입력이 올바르지 않습니다.' });
+			const enrollmentId = String(data.get('enrollmentId') ?? '').trim();
 			const sessionDate = String(data.get('sessionDate') ?? '').trim();
 			const sessionTime = String(data.get('sessionTime') ?? '').trim();
 			const description = String(data.get('description') ?? '').trim();
 			if (!enrollmentId) return fail(400, { error: '수강을 선택하세요.' });
-			if (!locals.user?.id || !simulationCanAccessEnrollment(locals.user.id, enrollmentId))
-				return fail(403, { error: '담당 수강만 처리할 수 있습니다.' });
 			if (!isYmdSeoulCalendarDate(sessionDate))
 				return fail(400, { error: '보강일(날짜)가 올바르지 않습니다.' });
 			if (!validOptionalTime(sessionTime))
 				return fail(400, { error: '시간은 HH:mm 형식이거나 비워 두세요.' });
 			if (!description) return fail(400, { error: '설명을 입력하세요.' });
-			if (!simulationCreateMakeup(enrollmentId, sessionDate, sessionTime, description))
-				return fail(400, { error: '선택한 수강이 없습니다.' });
-			return { success: true as const };
+			if (description.length > MAX_DESC)
+				return fail(400, { error: `설명은 ${MAX_DESC}자 이하로 입력하세요.` });
+			try {
+				const result = simulationCreateMakeup(
+					scope,
+					enrollmentId,
+					sessionDate,
+					sessionTime,
+					description
+				);
+				if (result === 'forbidden') return fail(403, { error: '담당 수강만 처리할 수 있습니다.' });
+				if (result === 'invalid') return fail(400, { error: '보강 입력이 올바르지 않습니다.' });
+				return { success: true as const };
+			} catch {
+				return fail(500, { error: '보강 일정을 저장하지 못했습니다.' });
+			}
 		}
 		try {
 			({ academyId } = await withAcademyScope());
@@ -239,12 +276,21 @@ export const actions: Actions = {
 	delete: async ({ request, locals }) => {
 		let academyId;
 		if (isSqliteSimulationMode()) {
-			const id = String((await request.formData()).get('id') ?? '');
 			if (!locals.user?.id) return fail(401, { error: '로그인이 필요합니다.' });
-			const result = simulationDeleteMakeup(id, locals.user.id);
-			if (result === 'forbidden') return fail(403, { error: '담당 수강만 처리할 수 있습니다.' });
-			if (result === 'not_found') return fail(404, { error: '보강 일정을 찾지 못했습니다.' });
-			return { success: true as const };
+			const scope = sqliteMakeupScope(locals);
+			if (!scope) return fail(403, { error: '담당 수강만 처리할 수 있습니다.' });
+			const data = await request.formData();
+			if (!validMakeupFields(data, ['id'])) return fail(400, { error: '잘못된 보강 ID입니다.' });
+			const id = String(data.get('id') ?? '').trim();
+			if (!id) return fail(400, { error: '잘못된 보강 ID입니다.' });
+			try {
+				const result = simulationDeleteMakeup(id, scope);
+				if (result === 'forbidden') return fail(403, { error: '담당 수강만 처리할 수 있습니다.' });
+				if (result === 'not_found') return fail(404, { error: '보강 일정을 찾지 못했습니다.' });
+				return { success: true as const };
+			} catch {
+				return fail(500, { error: '보강 일정을 삭제하지 못했습니다.' });
+			}
 		}
 		try {
 			({ academyId } = await withAcademyScope());

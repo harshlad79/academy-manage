@@ -73,6 +73,7 @@ function requestFor(userId: string, courseId = '') {
 			updatedAt: new Date(0)
 		},
 		session: null,
+		simulationAcademyId: user.academyId,
 		academyMembership: { role: user.role, linkedTeacherId: user.linkedTeacherId }
 	};
 	return { url, locals } as Parameters<typeof load>[0];
