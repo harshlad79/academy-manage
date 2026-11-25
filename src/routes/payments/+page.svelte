@@ -289,7 +289,60 @@
 			{/if}
 		</form>
 
-		{#if data.openBankingPreview.enabled}
+		{#if data.localDepositPreview !== null}
+			<section
+				class="mt-6 rounded-lg border border-gray-200 bg-white p-4 shadow-sm"
+				aria-labelledby="local-deposit-preview"
+			>
+				<h2 id="local-deposit-preview" class="text-lg font-semibold text-gray-900">
+					입금 매칭 미리보기
+				</h2>
+				<p class="mt-1 text-sm text-gray-600">
+					SQLite 시뮬레이션 · 저장된 미매칭 입금 및 합성 오픈뱅킹 입금의 조회 전용 제안입니다. 은행
+					연결, 가져오기 저장 및 수납 확정은 지원하지 않습니다.
+				</p>
+				{#if !data.localDepositPreview.enabled}
+					<p class="mt-3 text-sm text-gray-600" role="status">
+						자동 입금 매칭이 비활성화되어 있거나 사용 권한이 없습니다. 수기 수납을 이용하세요.
+					</p>
+				{:else if data.localDepositPreview.rows.length === 0}
+					<p class="mt-3 text-sm text-gray-600">미리볼 입금이 없습니다.</p>
+				{:else}
+					<ul class="mt-4 space-y-3">
+						{#each data.localDepositPreview.rows as row, i (i)}
+							<li class="rounded-md border border-gray-200 p-3 text-sm">
+								<p class="font-medium">
+									{row.source === 'stub' ? '합성 입금' : '저장된 미매칭 입금'} · {row.id ||
+										'잘못된 ID'} · {row.amountKrw === null ? '잘못된 금액' : won(row.amountKrw)}
+								</p>
+								<p class="text-gray-600">
+									{row.depositedAt ?? '잘못된 입금일시'}{row.memo
+										? ' · ' + row.memo
+										: ''}{row.externalRef ? ' · 참조 ' + row.externalRef : ''}
+								</p>
+								{#if row.status === 'suggested' && row.suggestion}
+									<p class="mt-1">
+										제안 ({row.suggestion.confidence === 'high' ? '높음' : '보통'}): {row.suggestion
+											.studentName} · {row.suggestion.courseName} · 청구 {row.suggestion
+											.invoiceLineId} · 후보 {row.candidateCount}개
+									</p>
+								{:else if row.status === 'ambiguous'}
+									<p class="mt-1">
+										매칭 불명확 — 복수 후보 또는 동일 청구에 복수 입금 (후보 {row.candidateCount}개)
+									</p>
+								{:else if row.status === 'duplicate'}
+									<p class="mt-1">중복 거래 참조 — 제안 없음</p>
+								{:else if row.status === 'invalid'}
+									<p class="mt-1">잘못된 입금 정보 — 제안 없음</p>
+								{:else}
+									<p class="mt-1">동일 금액의 매칭 가능한 미납 청구가 없습니다.</p>
+								{/if}
+							</li>
+						{/each}
+					</ul>
+				{/if}
+			</section>
+		{:else if data.openBankingPreview.enabled}
 			<div
 				class="mt-6 rounded-lg border border-gray-200 bg-white p-4 shadow-sm"
 				aria-labelledby="open-banking-stub-heading"
@@ -497,7 +550,7 @@
 			</button>
 		</form>
 
-		{#if data.pendingDeposits.length > 0}
+		{#if data.localDepositPreview === null && data.pendingDeposits.length > 0}
 			<div class="mt-8 rounded-lg border border-gray-200 bg-white p-4 shadow-sm">
 				<h2 class="text-lg font-semibold text-gray-900">미매칭 입금</h2>
 				<p class="mt-1 text-sm text-gray-500">

@@ -40,6 +40,7 @@ import type { Actions, PageServerLoad } from './$types';
 import { isSqliteSimulationMode } from '$lib/server/simulation-mode';
 import {
 	simulationCreateDeposit,
+	simulationDepositPreview,
 	simulationCreateInvoice,
 	simulationFinanceActor,
 	simulationReceiptScope,
@@ -187,6 +188,17 @@ export const load: PageServerLoad = async ({ url, locals }) => {
 		const actor = simulationFinanceActor(locals.user?.id ?? '', locals.simulationAcademyId);
 		if (!actor) error(403, '수납 권한이 없습니다.');
 		const simulation = simulationPaymentsData(statusFilter, actor.academyId);
+		const stubRows = stubTransactionsForPreviewMonth().map((t) => ({
+			externalId: t.externalId,
+			amountKrw: t.amountKrw,
+			depositedAt: t.depositedAt.toISOString(),
+			memo: t.memo ?? null
+		}));
+		const preview = simulationDepositPreview(
+			locals.user?.id ?? '',
+			locals.simulationAcademyId,
+			stubRows
+		);
 		const partialReceiptScope =
 			actor.role === 'academy_admin' || actor.role === 'office'
 				? simulationReceiptScope(locals.user!.id, actor.academyId)
@@ -204,13 +216,16 @@ export const load: PageServerLoad = async ({ url, locals }) => {
 			statusFilter,
 			defaultDueDate: formatSeoulDateString(),
 			dbError: null as string | null,
-			billingAutoImport: true,
-			autoMatchSuggestions: [],
+			billingAutoImport: preview.enabled,
+			localDepositPreview: { enabled: preview.enabled, rows: preview.rows },
+			matchingLines: preview.matchingLines,
+			pendingDeposits: preview.pendingDeposits,
+			autoMatchSuggestions: preview.suggestions,
 			openBankingPreview: {
-				enabled: false,
+				enabled: preview.enabled && process.env.OPEN_BANKING_ENABLED === 'true',
 				configured: false,
 				monthLabel: formatSeoulYearMonth(),
-				rows: []
+				rows: preview.stubRows
 			},
 			notice: url.searchParams.get('notice'),
 			noticeMessage: parentNotifyNoticeMessage(url.searchParams.get('notice')),
@@ -325,6 +340,7 @@ export const load: PageServerLoad = async ({ url, locals }) => {
 			defaultDueDate: formatSeoulDateString(),
 			dbError: null as string | null,
 			billingAutoImport,
+			localDepositPreview: null,
 			autoMatchSuggestions,
 			openBankingPreview,
 			notice,
@@ -364,6 +380,7 @@ export const load: PageServerLoad = async ({ url, locals }) => {
 			defaultDueDate: formatSeoulDateString(),
 			dbError: 'MongoDB에 연결할 수 없습니다. DB를 띄우고 시드한 뒤 다시 시도하세요.',
 			billingAutoImport: false,
+			localDepositPreview: null,
 			autoMatchSuggestions: [] as DepositMatchSuggestion[],
 			openBankingPreview: {
 				enabled: process.env.OPEN_BANKING_ENABLED === 'true',
