@@ -21,7 +21,12 @@ import {
 import { ensurePlatformSuperAdmin } from '$lib/server/rbac';
 import type { Actions, PageServerLoad } from './$types';
 import { isSqliteSimulationMode } from '$lib/server/simulation-mode';
-import { simulationInquiriesData } from '$lib/simulation/sqlite';
+import {
+	simulationInquiriesData,
+	simulationMarkInquiryContacted,
+	isLocalInquiryId
+} from '$lib/simulation/sqlite';
+import { validDirectoryFields } from '$lib/server/sqlite-student-scope';
 
 const INQUIRY_STATUSES: AcademyInquiryStatus[] = [
 	'new',
@@ -130,6 +135,7 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 
 	return {
 		localReadOnly: false,
+		localMarkContacted: false,
 		statusFilter,
 		statusOptions: INQUIRY_STATUSES,
 		inviteAcceptOrigin,
@@ -149,6 +155,7 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 				region: d.region,
 				memo: d.memo ?? null,
 				status: d.status as AcademyInquiryStatus,
+				canMarkContacted: d.status === 'new',
 				trialDays: d.trialDays ?? null,
 				academyIdHex,
 				processedAt: d.processedAt?.toISOString() ?? null,
@@ -164,9 +171,37 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 
 export const actions: Actions = {
 	markContacted: async ({ request, locals }) => {
-		ensurePlatformSuperAdmin(locals);
-		if (isSqliteSimulationMode())
-			return fail(403, { error: 'SQLite 학원 등록 문의는 조회만 지원합니다.' });
+		const membership = ensurePlatformSuperAdmin(locals);
+		if (isSqliteSimulationMode()) {
+			if (locals.simulationAcademyId !== 'academy-demo')
+				return fail(403, { error: '플랫폼 문의 처리 권한이 없습니다.' });
+			let fd: FormData;
+			try {
+				fd = await request.formData();
+			} catch {
+				return fail(400, { error: '잘못된 문의 입력입니다.' });
+			}
+			const id = fd.get('inquiryId');
+			if (!validDirectoryFields(fd, ['inquiryId']) || !isLocalInquiryId(id))
+				return fail(400, { error: '잘못된 문의 ID입니다.' });
+			let result: ReturnType<typeof simulationMarkInquiryContacted>;
+			try {
+				result = simulationMarkInquiryContacted(
+					locals.user!.id,
+					locals.simulationAcademyId,
+					membership.role,
+					id
+				);
+			} catch {
+				return fail(500, { error: '연락 완료 표시를 저장하지 못했습니다.' });
+			}
+			if (result === 'forbidden') return fail(403, { error: '플랫폼 문의 처리 권한이 없습니다.' });
+			if (result === 'missing') return fail(404, { error: '문의를 찾을 수 없습니다.' });
+			if (result === 'invalid') return fail(400, { error: '잘못된 문의 ID입니다.' });
+			if (result === 'conflict')
+				return fail(400, { error: '신규 접수 문의만 연락 완료로 표시할 수 있습니다.' });
+			inquiriesRedirect();
+		}
 		const fd = await request.formData();
 		const inquiryId = parseInquiryId(fd.get('inquiryId'));
 		if (!inquiryId) return fail(400, { error: '잘못된 문의 ID입니다.' });

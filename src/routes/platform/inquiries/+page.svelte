@@ -55,7 +55,8 @@
 			>/academy-inquiry</a
 		>) 접수 건을 검토합니다.
 		{#if data.localReadOnly}
-			SQLite에서는 조회와 상태 필터만 지원합니다. 문의 처리 및 초대는 지원하지 않습니다.
+			SQLite에서는 조회, 상태 필터와 신규 문의의 연락 완료 표시만 지원합니다. 승인·거절·초대는
+			지원하지 않습니다.
 		{:else}
 			체험 승인 시 원장 <span class="font-medium">academy_admin</span> 이메일 초대가 생성되며, trial 기간에는
 			외부 메일이 차단되므로 수락 링크를 복사해 전달하세요.
@@ -143,21 +144,22 @@
 							{/if}
 						</td>
 						<td class="px-4 py-2 align-top">
-							{#if data.localReadOnly}
-								<span class="text-xs text-gray-500">조회 전용</span>
-							{:else}
-								<div class="flex flex-col gap-2">
-									{#if row.status === 'new'}
-										<form method="POST" action="?/markContacted" class="inline">
-											<input type="hidden" name="inquiryId" value={row.id} />
-											<button
-												type="submit"
-												class="text-sm font-medium text-violet-700 hover:text-violet-900"
-											>
-												연락 완료
-											</button>
-										</form>
-									{/if}
+							<div class="flex flex-col gap-2">
+								{#if row.canMarkContacted && (!data.localReadOnly || data.localMarkContacted)}
+									<form method="POST" action="?/markContacted" class="inline">
+										<input type="hidden" name="inquiryId" value={row.id} />
+										<button
+											type="submit"
+											class="text-sm font-medium text-violet-700 hover:text-violet-900"
+										>
+											연락 완료
+										</button>
+									</form>
+								{/if}
+								{#if data.localReadOnly}
+									{#if !row.canMarkContacted}<span class="text-xs text-gray-500">조회 전용</span
+										>{/if}
+								{:else}
 									{#if row.status === 'new' || row.status === 'contacted'}
 										<form
 											method="POST"
@@ -202,8 +204,8 @@
 											</button>
 										</form>
 									{/if}
-								</div>
-							{/if}
+								{/if}
+							</div>
 						</td>
 					</tr>
 					{#if expandedId === row.id}

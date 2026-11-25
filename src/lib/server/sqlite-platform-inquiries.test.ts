@@ -202,15 +202,17 @@ function read(locals: App.Locals, status?: string) {
 	if (status !== undefined) input.searchParams.set('status', status);
 	return load({ locals, url: input } as Parameters<typeof load>[0]);
 }
-async function hooked(id: string | null, academy: string, method = 'GET') {
+async function hooked(id: string | null, academy: string, method = 'GET', search = '') {
 	mocks.user = id ? user(id) : null;
 	const locals: App.Locals = { user: null, session: null, academyMembership: null };
+	const input = new URL(url);
+	input.search = search;
 	const event = {
 		locals,
 		cookies: { get: () => academy },
 		route: { id: route },
-		url,
-		request: new Request(url, { method })
+		url: input,
+		request: new Request(input, { method })
 	};
 	const resolve = vi.fn(async () => new Response('fixture'));
 	return {
@@ -357,7 +359,8 @@ describe('R47 persisted platform inquiry queue', () => {
 	it('denies every unsupported mutation before parsing or database/provider access', async () => {
 		const before = snapshot();
 		const actor = await context();
-		for (const action of Object.values(actions)) {
+		for (const [name, action] of Object.entries(actions)) {
+			if (name === 'markContacted') continue;
 			const request = {
 				formData: vi.fn(() => {
 					throw Error('body parsed');
@@ -410,5 +413,262 @@ describe('Mongo compatibility — mocked only', () => {
 			academyIdHex: null
 		});
 		expect(mocks.findInvites).not.toHaveBeenCalled();
+	});
+});
+
+const mark = actions.markContacted!;
+function markRequest(locals: App.Locals, body: FormData | URLSearchParams | Request) {
+	const input = new URL(url);
+	input.search = '?/markContacted';
+	const request = body instanceof Request ? body : new Request(input, { method: 'POST', body });
+	return mark({ locals, request, url: input } as Parameters<typeof mark>[0]);
+}
+function markId(locals: App.Locals, id: string) {
+	return markRequest(locals, new URLSearchParams({ inquiryId: id }));
+}
+function inquiryId() {
+	return String(
+		db.prepare("SELECT id FROM academy_inquiries WHERE academy_name='Synthetic R47 public'").get()
+			?.id
+	);
+}
+function otherTables() {
+	return Object.fromEntries(
+		Object.entries(snapshot()).filter(([name]) => name !== 'academy_inquiries')
+	);
+}
+const syntheticId = (n: number) => '00000000-0000-4000-8000-' + String(n).padStart(12, '0');
+
+describe('R48 status-only local contact marker', () => {
+	it('marks the actual R46 submission once and reads contacted status through R47', async () => {
+		const actor = await context();
+		const id = inquiryId();
+		const before = snapshot();
+		const row = db.prepare('SELECT * FROM academy_inquiries WHERE id=?').get(id)!;
+		// Force an older timestamp so a successful change is observable even on a fast clock.
+		db.prepare('UPDATE academy_inquiries SET updated_at=? WHERE id=?').run(
+			'2020-01-01T00:00:00.000Z',
+			id
+		);
+		const original = db.prepare('SELECT * FROM academy_inquiries WHERE id=?').get(id)!;
+		const untouched = otherTables();
+		const otherRows = db
+			.prepare('SELECT * FROM academy_inquiries WHERE id<>? ORDER BY rowid')
+			.all(id);
+		try {
+			await expect(markId(actor, id)).rejects.toMatchObject({
+				status: 303,
+				location: '/platform/inquiries'
+			});
+			const after = db.prepare('SELECT * FROM academy_inquiries WHERE id=?').get(id)!;
+			expect(after).toEqual({ ...original, status: 'contacted', updated_at: after.updated_at });
+			expect(Date.parse(String(after.updated_at))).toBeGreaterThan(
+				Date.parse(String(original.updated_at))
+			);
+			expect((await read(actor, 'contacted'))?.rows).toEqual(
+				expect.arrayContaining([expect.objectContaining({ id, status: 'contacted' })])
+			);
+			expect((await read(actor, 'new'))?.rows).not.toEqual(
+				expect.arrayContaining([expect.objectContaining({ id })])
+			);
+			const stable = snapshot();
+			expect(await markId(actor, id)).toMatchObject({ status: 400 });
+			expect(snapshot()).toEqual(stable);
+			expect(otherTables()).toEqual(untouched);
+			expect(
+				db.prepare('SELECT * FROM academy_inquiries WHERE id<>? ORDER BY rowid').all(id)
+			).toEqual(otherRows);
+			noMongo();
+		} finally {
+			db.prepare('UPDATE academy_inquiries SET status=?,updated_at=? WHERE id=?').run(
+				String(row.status),
+				String(row.updated_at),
+				id
+			);
+		}
+		expect(snapshot()).toEqual(before);
+	});
+	it('rejects non-new statuses, missing and malformed IDs, duplicate/file/forged fields without effects', async () => {
+		const actor = await context();
+		const id = inquiryId();
+		const insert = db.prepare(
+			'INSERT INTO academy_inquiries(id,academy_name,contact_name,phone,email,region,status,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)'
+		);
+		const date = '2020-01-01T00:00:00.000Z';
+		for (const [i, status] of statuses.slice(1).entries())
+			insert.run(
+				syntheticId(i + 1),
+				'Synthetic',
+				'Synthetic',
+				'01000000047',
+				'r47@example.test',
+				'Synthetic',
+				status,
+				date,
+				date
+			);
+		try {
+			const before = snapshot();
+			for (let i = 1; i <= 4; i++)
+				expect(await markId(actor, syntheticId(i))).toMatchObject({ status: 400 });
+			expect(await markId(actor, syntheticId(99))).toMatchObject({ status: 404 });
+			for (const bad of [
+				'',
+				'bad',
+				' ' + id,
+				id + ' ',
+				id.toUpperCase(),
+				'r47-new',
+				'000000000000000000000000'
+			])
+				expect(await markId(actor, bad)).toMatchObject({ status: 400 });
+			for (const values of [
+				[],
+				[
+					['inquiryId', id],
+					['inquiryId', id]
+				],
+				[
+					['inquiryId', id],
+					['status', 'approved']
+				],
+				[
+					['inquiryId', id],
+					['actor', 'superadmin']
+				],
+				[
+					['inquiryId', id],
+					['academyId', branch]
+				]
+			])
+				expect(await markRequest(actor, new URLSearchParams(values))).toMatchObject({
+					status: 400
+				});
+			const file = new FormData();
+			file.set('inquiryId', new Blob(['synthetic']), 'fixture.txt');
+			expect(await markRequest(actor, file)).toMatchObject({ status: 400 });
+			expect(
+				await markRequest(
+					actor,
+					new Request(url, {
+						method: 'POST',
+						headers: { 'content-type': 'application/json' },
+						body: '{}'
+					})
+				)
+			).toMatchObject({ status: 400 });
+			expect(snapshot()).toEqual(before);
+			noMongo();
+		} finally {
+			for (let i = 1; i <= 4; i++)
+				db.prepare('DELETE FROM academy_inquiries WHERE id=?').run(syntheticId(i));
+		}
+	});
+	it('denies unauthorized, forged, revoked and non-demo actors; permits only exact authorized POST', async () => {
+		const admin = await context();
+		const id = inquiryId();
+		const before = snapshot();
+		for (const who of [
+			'testuser',
+			'r47-office',
+			'teacher-demo',
+			'parent-kim',
+			'r47-orphan',
+			null
+		]) {
+			const actor = await context(who);
+			await expect(markId(actor, id)).rejects.toMatchObject({ status: who ? 403 : 401 });
+			if (who)
+				expect(
+					await markId(
+						{ ...actor, academyMembership: admin.academyMembership, simulationAcademyId: demo },
+						id
+					)
+				).toMatchObject({ status: 403 });
+			const h = await hooked(who, demo, 'POST', '?/markContacted');
+			await expect(h.run()).rejects.toMatchObject({ status: 403 });
+			expect(h.resolve).not.toHaveBeenCalled();
+		}
+		expect(await markId(await context('superadmin', branch), id)).toMatchObject({ status: 403 });
+		expect(await markId({ ...admin, simulationAcademyId: null }, id)).toMatchObject({
+			status: 403
+		});
+		db.exec(
+			"UPDATE memberships SET role='office' WHERE user_id='superadmin' AND academy_id='academy-demo'"
+		);
+		try {
+			expect(await markId(admin, id)).toMatchObject({ status: 403 });
+		} finally {
+			db.exec(
+				"UPDATE memberships SET role='super_admin' WHERE user_id='superadmin' AND academy_id='academy-demo'"
+			);
+		}
+		db.exec("DELETE FROM memberships WHERE user_id='superadmin' AND academy_id='academy-demo'");
+		try {
+			expect(await markId(admin, id)).toMatchObject({ status: 403 });
+		} finally {
+			db.exec(
+				"INSERT INTO memberships(user_id,academy_id,role) VALUES ('superadmin','academy-demo','super_admin')"
+			);
+		}
+		const valid = await hooked('superadmin', demo, 'POST', '?/markContacted');
+		expect((await valid.run()).status).toBe(200);
+		expect(valid.resolve).toHaveBeenCalledTimes(1);
+		for (const search of [
+			'?/markContacted&extra=1',
+			'?/reject',
+			'?/approveTrial',
+			'?/approveActive',
+			'?/markContacted=',
+			''
+		]) {
+			const h = await hooked('superadmin', demo, 'POST', search);
+			await expect(h.run()).rejects.toMatchObject({ status: 405 });
+			expect(h.resolve).not.toHaveBeenCalled();
+		}
+		await expect(
+			(await hooked('superadmin', branch, 'POST', '?/markContacted')).run()
+		).rejects.toMatchObject({ status: 403 });
+		const after = snapshot();
+		for (const name of Object.keys(before)) {
+			if (name === 'memberships')
+				expect(after[name].map((row) => JSON.stringify(row)).sort()).toEqual(
+					before[name].map((row) => JSON.stringify(row)).sort()
+				);
+			else expect(after[name]).toEqual(before[name]);
+		}
+		expect(snapshot().academy_inquiries).toEqual(before.academy_inquiries);
+		noMongo();
+	});
+	it('rolls back on update failure with no success or protected changes', async () => {
+		const actor = await context(),
+			id = inquiryId();
+		const before = snapshot();
+		db.exec(
+			"CREATE TRIGGER r48_fail AFTER UPDATE ON academy_inquiries BEGIN SELECT RAISE(ABORT,'synthetic rollback'); END"
+		);
+		try {
+			expect(await markId(actor, id)).toMatchObject({ status: 500 });
+			expect(snapshot()).toEqual(before);
+			noMongo();
+		} finally {
+			db.exec('DROP TRIGGER r48_fail');
+		}
+	});
+	it('preserves Mongo markContacted behavior with mocks only', async () => {
+		const actor = await context();
+		mocks.sqlite = false;
+		mocks.connect.mockResolvedValue(undefined);
+		const doc = { status: 'new', save: vi.fn(async () => undefined) };
+		mocks.findById.mockResolvedValue(doc);
+		await expect(markId(actor, '000000000000000000000001')).rejects.toMatchObject({
+			status: 303,
+			location: '/platform/inquiries'
+		});
+		expect(doc.status).toBe('contacted');
+		expect(doc.save).toHaveBeenCalledTimes(1);
+		expect(await markId(actor, '000000000000000000000001')).toMatchObject({ status: 400 });
+		expect(doc.save).toHaveBeenCalledTimes(1);
+		expect(mocks.send).not.toHaveBeenCalled();
 	});
 });

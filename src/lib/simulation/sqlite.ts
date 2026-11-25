@@ -3925,6 +3925,48 @@ export function simulationCreateAcademyInquiry(input: AcademyInquiryCreateInput)
 	return 'ok';
 }
 
+/** Only IDs issued by the local inquiry creation workflow are actionable. */
+export function isLocalInquiryId(value: unknown): value is string {
+	return (
+		typeof value === 'string' &&
+		/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value)
+	);
+}
+
+export function simulationMarkInquiryContacted(
+	userId: string,
+	selected: string | null | undefined,
+	expectedRole: SimulationRole,
+	inquiryId: string
+): 'ok' | 'forbidden' | 'invalid' | 'missing' | 'conflict' {
+	if (selected !== 'academy-demo' || expectedRole !== 'super_admin' || !userId) return 'forbidden';
+	if (!isLocalInquiryId(inquiryId)) return 'invalid';
+	const db = getDatabase();
+	db.exec('BEGIN IMMEDIATE');
+	try {
+		const actor = selectedSimulationMembership(userId, selected);
+		if (!actor || actor.role !== 'super_admin') {
+			db.exec('ROLLBACK');
+			return 'forbidden';
+		}
+		const result = db
+			.prepare(
+				"UPDATE academy_inquiries SET status='contacted',updated_at=? WHERE id=? AND status='new'"
+			)
+			.run(new Date().toISOString(), inquiryId);
+		if (result.changes !== 1) {
+			const exists = db.prepare('SELECT 1 FROM academy_inquiries WHERE id=?').get(inquiryId);
+			db.exec('ROLLBACK');
+			return exists ? 'conflict' : 'missing';
+		}
+		db.exec('COMMIT');
+		return 'ok';
+	} catch (err) {
+		db.exec('ROLLBACK');
+		throw err;
+	}
+}
+
 type LocalInquiryRow = {
 	id: string;
 	academyName: string;
@@ -3968,6 +4010,7 @@ export function simulationInquiriesData(
 			.all(statusFilter, statusFilter) as LocalInquiryRow[];
 		const result = {
 			localReadOnly: true,
+			localMarkContacted: true,
 			statusFilter,
 			statusOptions: ['new', 'contacted', 'trial', 'approved', 'rejected'] as const,
 			inviteAcceptOrigin: null,
@@ -3979,6 +4022,7 @@ export function simulationInquiriesData(
 				return [
 					{
 						...row,
+						canMarkContacted: row.status === 'new' && isLocalInquiryId(row.id),
 						createdAt,
 						processedAt: validInquiryDate(row.processedAt),
 						trialDays:
