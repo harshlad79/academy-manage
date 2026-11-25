@@ -1705,9 +1705,28 @@ export function simulationPaymentsData(statusFilter = '', academyId = 'academy-d
 		memo: string | null;
 		externalRef: string | null;
 	}>;
-	const recentPayments = db
+	// A receipt is historical even when automatic import is disabled. Only a consistent
+	// persisted R31 linkage supplies provenance; never infer it from amounts or memo.
+	const recentPaymentRows = db
 		.prepare(
-			`SELECT p.id, p.amount_krw AS amountKrw, p.method, p.paid_at AS paidAt, p.recorded_by_user_id AS recordedByUserId, s.name AS studentName, c.name AS courseName, '수강료' AS description, NULL AS externalRef FROM payments p JOIN invoices i ON i.id = p.invoice_id AND i.academy_id = p.academy_id JOIN students s ON s.id = i.student_id AND s.academy_id = i.academy_id LEFT JOIN enrollments e ON e.id = i.enrollment_id AND e.academy_id = i.academy_id LEFT JOIN courses c ON c.id = e.course_id AND c.academy_id = i.academy_id WHERE p.academy_id = ? ORDER BY p.paid_at DESC`
+			`SELECT p.id, p.amount_krw AS amountKrw, p.method, p.paid_at AS paidAt,
+				p.recorded_by_user_id AS recordedByUserId, s.name AS studentName, c.name AS courseName,
+				'수강료' AS description, d.external_ref AS externalRef, d.deposited_at AS provenanceDate
+			FROM payments p
+			JOIN invoices i ON i.id=p.invoice_id AND i.academy_id=p.academy_id
+			JOIN students s ON s.id=i.student_id AND s.academy_id=i.academy_id
+			LEFT JOIN enrollments e ON e.id=i.enrollment_id AND e.academy_id=i.academy_id
+			LEFT JOIN courses c ON c.id=e.course_id AND c.academy_id=i.academy_id
+			LEFT JOIN deposit_matches m ON m.payment_id=p.id AND m.invoice_id=i.id
+				AND m.academy_id=p.academy_id AND m.matched_by_user_id=p.recorded_by_user_id
+				AND p.method='bank_import' AND i.status='paid' AND i.amount_krw=p.amount_krw
+				AND e.student_id=i.student_id AND c.id IS NOT NULL
+				AND NOT EXISTS (SELECT 1 FROM payments other WHERE other.invoice_id=i.id AND other.id<>p.id)
+			LEFT JOIN deposits d ON d.id=m.deposit_id AND d.academy_id=m.academy_id
+				AND d.status='matched' AND d.amount_krw=p.amount_krw
+				AND NOT EXISTS (SELECT 1 FROM deposits other WHERE other.academy_id=d.academy_id
+					AND other.external_ref=d.external_ref AND other.id<>d.id)
+			WHERE p.academy_id=? ORDER BY p.paid_at DESC`
 		)
 		.all(academyId) as Array<{
 		id: string;
@@ -1719,7 +1738,18 @@ export function simulationPaymentsData(statusFilter = '', academyId = 'academy-d
 		courseName: string;
 		description: string;
 		externalRef: string | null;
+		provenanceDate: string | null;
 	}>;
+	const recentPayments = recentPaymentRows.map(({ provenanceDate, externalRef, ...payment }) => ({
+		...payment,
+		externalRef:
+			validPreviewId(externalRef, 128) &&
+			validPreviewAmount(payment.amountKrw) &&
+			validPreviewDate(provenanceDate) &&
+			new Date(provenanceDate).toISOString() === payment.paidAt
+				? externalRef
+				: null
+	}));
 	return { rows, matchingLines, pendingDeposits, recentPayments, enrollments };
 }
 

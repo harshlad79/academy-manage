@@ -761,4 +761,149 @@ describe('SQLite scoped bank deposit reconciliation preview', () => {
 		expect(snapshot()).toEqual(after);
 		expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
 	});
+	it('shows the persisted R31 reference in admin and office history even with import disabled', async () => {
+		invoice('r32-good-i', 63201, a, 'enrollment-1', 'student-1', 'paid');
+		deposit('r32-good-d', 63201, 'R32-Exact.Reference/01', a, date, 'Synthetic memo', 'matched');
+		deposit('r32-good-foreign-d', 63201, 'R32-Exact.Reference/01', b, date, null, 'matched');
+		db.prepare('INSERT INTO payments VALUES (?,?,?,?,?,?,?)').run(
+			'r32-good-p',
+			a,
+			'r32-good-i',
+			63201,
+			'2026-11-02T03:00:00.000Z',
+			'bank_import',
+			'testuser'
+		);
+		db.prepare('INSERT INTO deposit_matches VALUES (?,?,?,?,?,?,?)').run(
+			'r32-good-d',
+			a,
+			'r32-good-i',
+			'r32-good-p',
+			'a'.repeat(64),
+			'testuser',
+			'2026-11-15T00:00:00.000Z'
+		);
+		for (const flag of [1, 0]) {
+			db.prepare('UPDATE academy_flags SET billing_auto_import=? WHERE academy_id=?').run(flag, a);
+			const before = snapshot();
+			try {
+				for (const actor of [locals(), locals('r28-office')]) {
+					const data = (await page(actor))!;
+					expect(data.recentPayments).toEqual(
+						expect.arrayContaining([
+							expect.objectContaining({
+								id: 'r32-good-p',
+								externalRef: 'R32-Exact.Reference/01',
+								amountKrw: 63201,
+								method: 'bank_import'
+							})
+						])
+					);
+					expect(render(Page, { props: { data } as never }).body).toContain(
+						'title="R32-Exact.Reference/01"'
+					);
+				}
+				expect(snapshot()).toEqual(before);
+			} finally {
+				db.prepare('UPDATE academy_flags SET billing_auto_import=1 WHERE academy_id=?').run(a);
+			}
+		}
+	});
+	it('keeps manual, unlinked and corrupt history references blank and never crosses academy scope', async () => {
+		const add = (
+			key: string,
+			opts: {
+				depAcademy?: string;
+				linkAcademy?: string;
+				invoiceLink?: string;
+				method?: string;
+				ref?: string;
+				status?: string;
+				amount?: number;
+				paidAt?: string;
+				actor?: string;
+				enrollment?: string;
+				linked?: boolean;
+			} = {}
+		) => {
+			const id = 'r32-' + key;
+			invoice(id + '-i', 63202, a, opts.enrollment ?? 'enrollment-1', 'student-1', 'paid');
+			deposit(
+				id + '-d',
+				opts.amount ?? 63202,
+				opts.ref ?? id + '-secret',
+				opts.depAcademy ?? a,
+				date,
+				null,
+				opts.status ?? 'matched'
+			);
+			db.prepare('INSERT INTO payments VALUES (?,?,?,?,?,?,?)').run(
+				id + '-p',
+				a,
+				id + '-i',
+				63202,
+				opts.paidAt ?? '2026-11-02T03:00:00.000Z',
+				opts.method ?? 'bank_import',
+				'testuser'
+			);
+			if (opts.linked !== false)
+				db.prepare('INSERT INTO deposit_matches VALUES (?,?,?,?,?,?,?)').run(
+					id + '-d',
+					opts.linkAcademy ?? a,
+					opts.invoiceLink ?? id + '-i',
+					id + '-p',
+					'b'.repeat(64),
+					opts.actor ?? 'testuser',
+					'2026-11-15T00:00:00.000Z'
+				);
+			return id + '-p';
+		};
+		invoice('r32-wrong-invoice', 63202);
+		const ids = [
+			add('manual', { method: 'manual' }),
+			add('unlinked', { linked: false }),
+			add('foreign-deposit', { depAcademy: b }),
+			add('foreign-link', { linkAcademy: b }),
+			add('wrong-invoice', { invoiceLink: 'r32-wrong-invoice' }),
+			add('unmatched', { status: 'unmatched' }),
+			add('amount', { amount: 1 }),
+			add('date', { paidAt: '2026-11-03T03:00:00.000Z' }),
+			add('actor', { actor: 'r28-office' }),
+			add('bad-ref', { ref: ' invalid reference ' }),
+			add('bad-enrollment', { enrollment: 'r28-e2' }),
+			add('duplicate-ref', { ref: 'r32-duplicate-secret' })
+		];
+		deposit('r32-duplicate-extra', 63202, 'r32-duplicate-secret', a, date, null, 'matched');
+		invoice('r32-foreign-i', 63202, b, 'r28-eb', 'r28-sb', 'paid');
+		deposit('r32-foreign-d', 63202, 'R32-foreign-only-reference', b, date, null, 'matched');
+		db.prepare('INSERT INTO payments VALUES (?,?,?,?,?,?,?)').run(
+			'r32-foreign-p',
+			b,
+			'r32-foreign-i',
+			63202,
+			'2026-11-02T03:00:00.000Z',
+			'bank_import',
+			'r28-foreign'
+		);
+		db.prepare('INSERT INTO deposit_matches VALUES (?,?,?,?,?,?,?)').run(
+			'r32-foreign-d',
+			b,
+			'r32-foreign-i',
+			'r32-foreign-p',
+			'c'.repeat(64),
+			'r28-foreign',
+			'2026-11-15T00:00:00.000Z'
+		);
+		const before = snapshot();
+		const data = (await page())!;
+		for (const id of ids)
+			expect(data.recentPayments).toEqual(
+				expect.arrayContaining([expect.objectContaining({ id, externalRef: null })])
+			);
+		expect(data.recentPayments.some((r: { id: string }) => r.id === 'r32-foreign-p')).toBe(false);
+		expect(JSON.stringify(data.recentPayments)).not.toContain('R32-foreign-only-reference');
+		await expect(page(locals('r28-teacher', a, true))).rejects.toMatchObject({ status: 403 });
+		await expect(page(locals('r28-foreign', a, true))).rejects.toMatchObject({ status: 403 });
+		expect(snapshot()).toEqual(before);
+	});
 });
