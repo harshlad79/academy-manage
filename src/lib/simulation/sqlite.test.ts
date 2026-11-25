@@ -42,7 +42,7 @@ test('portal does not disclose announcements without a targeted source', () => {
 test('invoice revenue belongs only to the purchased course', () => {
 	sim.simulationCreateCourse('academy-demo', 'Other course', 'teacher-demo');
 	const course = sim.simulationCourses('academy-demo').find((c) => c.name === 'Other course')!;
-	sim.simulationCreateEnrollment('academy-demo', 'student-1', course.id);
+	sim.simulationCreateEnrollment('testuser', 'academy-demo', 'student-1', course.id);
 	const enrollment = sim.simulationEnrollments('academy-demo', 'student-1', course.id)
 		.enrollments[0];
 	sim.simulationCreateInvoice(enrollment.id, 12345);

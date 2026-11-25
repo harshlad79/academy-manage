@@ -122,7 +122,18 @@ export const actions: Actions = {
 				return fail(400, { error: '잘못된 수강 등록 항목입니다.' });
 			if (!studentId) return fail(400, { error: '학생을 선택하세요.' });
 			if (!courseId) return fail(400, { error: '클래스를 선택하세요.' });
-			const result = simulationCreateEnrollment(actor.academyId, studentId, courseId);
+			let result;
+			try {
+				result = simulationCreateEnrollment(
+					locals.user?.id ?? '',
+					actor.academyId,
+					studentId,
+					courseId
+				);
+			} catch {
+				return fail(503, { error: '수강 등록을 완료하지 못했습니다.' });
+			}
+			if (result === 'forbidden') return fail(403, { error: '수강 관리 권한이 없습니다.' });
 			if (result === 'missing-student')
 				return fail(400, { error: '선택한 학생이 이 학원에 없습니다.' });
 			if (result === 'missing-course')

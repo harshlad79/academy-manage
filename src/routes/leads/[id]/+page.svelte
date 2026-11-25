@@ -30,8 +30,8 @@
 	<h1 class="text-2xl font-semibold text-gray-900">상담·대기 상세</h1>
 	<p class="mt-1 text-sm text-gray-600">
 		{#if data.localStatusOnly}
-			선택한 학원의 상담 상세, 일반 상태 변경 및 학생 전환을 지원합니다. 종료 사유와 수강 등록
-			연동은 아직 지원하지 않습니다.
+			선택한 학원의 상담 상세, 일반 상태 변경, 학생 전환 및 첫 수강 등록 일시를 지원합니다. 종료
+			사유는 아직 지원하지 않습니다.
 		{:else}
 			학원 스코프 내에서만 조회·수정됩니다. 상태 변경과 학생 전환은 이 화면에서 수행합니다.
 		{/if}
@@ -94,12 +94,12 @@
 							</p>
 						{/if}
 						{#if data.lead.status === 'converted'}
-							{#if data.localStatusOnly}
-								<p>수강 등록 정보 미지원</p>
-							{:else if data.lead.enrolledAt}
+							{#if data.lead.enrolledAt}
 								<p class="mt-1 text-[11px] text-emerald-800">
 									수강 등록 · {formatDateTime(data.lead.enrolledAt)}
 								</p>
+							{:else if data.localStatusOnly && 'enrollmentDateUnknown' in data.lead && data.lead.enrollmentDateUnknown}
+								<p>수강 등록일 미확인</p>
 							{:else}
 								<p
 									class="mt-2 inline-flex rounded bg-amber-100 px-2 py-0.5 text-[11px] font-medium text-amber-900"

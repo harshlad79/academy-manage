@@ -185,7 +185,8 @@ function getDatabase(): DatabaseSync {
 			status TEXT NOT NULL,
 			student_id TEXT,
 			created_at TEXT NOT NULL,
-			converted_at TEXT
+			converted_at TEXT,
+			enrolled_at TEXT
 		);
 		CREATE TABLE IF NOT EXISTS deposits (
 			id TEXT PRIMARY KEY,
@@ -238,6 +239,13 @@ function getDatabase(): DatabaseSync {
 			.some((column) => column.name === 'converted_at')
 	)
 		database.exec('ALTER TABLE leads ADD COLUMN converted_at TEXT');
+	if (
+		!database
+			.prepare('PRAGMA table_info(leads)')
+			.all()
+			.some((column) => column.name === 'enrolled_at')
+	)
+		database.exec('ALTER TABLE leads ADD COLUMN enrolled_at TEXT');
 	return database;
 }
 
@@ -895,14 +903,19 @@ export function simulationEnrollments(academyId: string, studentId = '', courseI
 }
 
 export function simulationCreateEnrollment(
+	userId: string,
 	academyId: string,
 	studentId: string,
 	courseId: string
-): 'ok' | 'missing-student' | 'missing-course' | 'duplicate' {
-	ensureSimulationSeed();
+): 'ok' | 'missing-student' | 'missing-course' | 'duplicate' | 'forbidden' {
 	const db = getDatabase();
 	db.exec('BEGIN IMMEDIATE');
 	try {
+		const actor = selectedSimulationMembership(userId, academyId);
+		if (!actor || !['academy_admin', 'office', 'super_admin'].includes(actor.role)) {
+			db.exec('ROLLBACK');
+			return 'forbidden';
+		}
 		if (
 			!db
 				.prepare('SELECT id FROM students WHERE academy_id = ? AND id = ?')
@@ -927,9 +940,23 @@ export function simulationCreateEnrollment(
 			db.exec('COMMIT');
 			return 'duplicate';
 		}
+		// Existing enrollment rows carry no creation date. Do not manufacture a historical first date.
+		const prior = db
+			.prepare('SELECT 1 FROM enrollments WHERE academy_id=? AND student_id=? LIMIT 1')
+			.get(academyId, studentId);
 		db.prepare(
 			'INSERT INTO enrollments (id, academy_id, student_id, course_id) VALUES (?, ?, ?, ?)'
 		).run(`enrollment-${randomUUID()}`, academyId, studentId, courseId);
+		if (!prior) {
+			const converted = db
+				.prepare("SELECT id FROM leads WHERE academy_id=? AND student_id=? AND status='converted'")
+				.all(academyId, studentId);
+			// Multiple converted Leads for one Student are ambiguous legacy linkage.
+			if (converted.length === 1)
+				db.prepare(
+					"UPDATE leads SET enrolled_at=? WHERE id=? AND academy_id=? AND student_id=? AND status='converted' AND enrolled_at IS NULL"
+				).run(new Date().toISOString(), String(converted[0].id), academyId, studentId);
+		}
 		db.exec('COMMIT');
 		return 'ok';
 	} catch (e) {
@@ -1604,6 +1631,7 @@ type SimulationLeadRow = {
 	studentIdHex: string | null;
 	convertedAt: string | null;
 	enrolledAt: string | null;
+	enrollmentDateUnknown: boolean;
 	createdAt: string;
 };
 
@@ -1620,12 +1648,16 @@ export const SIMULATION_ORDINARY_LEAD_STATUSES = [
 	'closed'
 ] as const;
 type OrdinaryLeadStatus = (typeof SIMULATION_ORDINARY_LEAD_STATUSES)[number];
-type ScopedLeadRow = SimulationLeadRow & { linkedStudentId: string | null };
+type ScopedLeadRow = Omit<SimulationLeadRow, 'enrollmentDateUnknown'> & {
+	linkedStudentId: string | null;
+	hasEnrollment: number;
+};
 
 const scopedLeadSelect = `
 	SELECT l.id, l.student_name AS studentName, l.guardian_name AS guardianName,
 	l.phone, l.memo, l.source, l.status, s.id AS studentIdHex,
-	l.student_id AS linkedStudentId, l.converted_at AS convertedAt, NULL AS enrolledAt, l.created_at AS createdAt
+	l.student_id AS linkedStudentId, l.converted_at AS convertedAt, l.enrolled_at AS enrolledAt, l.created_at AS createdAt,
+	EXISTS(SELECT 1 FROM enrollments e WHERE e.academy_id=l.academy_id AND e.student_id=s.id) AS hasEnrollment
 	FROM leads l LEFT JOIN students s ON s.id=l.student_id AND s.academy_id=l.academy_id
 	WHERE l.academy_id=?`;
 
@@ -1646,9 +1678,24 @@ function readableLead(row: ScopedLeadRow) {
 }
 
 function publicLead(row: ScopedLeadRow): SimulationLeadRow {
-	const { linkedStudentId, ...lead } = row;
+	const { linkedStudentId, hasEnrollment, ...lead } = row;
 	void linkedStudentId;
-	return lead;
+	const converted = lead.status === 'converted';
+	const enrolledAt =
+		converted &&
+		lead.studentIdHex &&
+		lead.enrolledAt &&
+		Number.isFinite(Date.parse(lead.enrolledAt))
+			? lead.enrolledAt
+			: null;
+	return {
+		...lead,
+		enrolledAt,
+		enrollmentDateUnknown:
+			converted &&
+			enrolledAt === null &&
+			(!lead.studentIdHex || Boolean(hasEnrollment) || lead.enrolledAt !== null)
+	};
 }
 
 /** Snapshot guard, not a credential: actual membership is always checked separately. */
@@ -1863,6 +1910,7 @@ function leadConversionScope(actor: SimulationMembership, row: ScopedLeadRow): s
 		!readableLead(row) ||
 		row.linkedStudentId !== null ||
 		row.convertedAt !== null ||
+		row.enrolledAt !== null ||
 		!CONVERTIBLE_LEAD_STATUSES.some((status) => status === row.status) ||
 		!validConversionFields(row)
 	)

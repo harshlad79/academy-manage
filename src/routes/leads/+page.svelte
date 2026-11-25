@@ -61,7 +61,8 @@
 	<p class="mt-2 text-sm text-gray-600">
 		{#if data.localRegistrationOnly}
 			SQLite 시뮬레이션에서는 선택한 학원의 상담 직접 등록, 상세 조회 및 일반 상태 변경을 지원하고
-			학생으로 전환할 수 있습니다. 공개 신청과 수강 등록 연동은 아직 지원하지 않습니다.
+			학생으로 전환할 수 있습니다. 첫 수강 등록 시 수강 등록 일시가 기록됩니다. 공개 신청은 아직
+			지원하지 않습니다.
 		{:else}
 			학부모 공개 신청(<code class="font-mono text-[11px]">/apply?a=…</code>)과 행정 직접 입력 건을
 			상태별로 관리합니다. 전환 시 학생 문서가 생성되며, 첫 수강 등록 시 수강 등록 일시가
@@ -254,12 +255,12 @@
 							</td>
 							{#if data.statusFilter === 'converted'}
 								<td class="px-4 py-2 align-top text-xs">
-									{#if data.localRegistrationOnly}
-										<span>수강 등록 정보 미지원</span>
-									{:else if row.enrolledAt}
+									{#if row.enrolledAt}
 										<span class="text-emerald-800"
 											>수강 등록 · {formatDateTime(row.enrolledAt)}</span
 										>
+									{:else if data.localRegistrationOnly && 'enrollmentDateUnknown' in row && row.enrollmentDateUnknown}
+										<span>수강 등록일 미확인</span>
 									{:else}
 										<span class="rounded bg-amber-100 px-1.5 py-0.5 font-medium text-amber-900">
 											등록됨·수강 미배정
