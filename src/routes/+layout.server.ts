@@ -43,8 +43,14 @@ async function loadAcademySwitcher(locals: App.Locals): Promise<AcademySwitcherD
 
 export const load: LayoutServerLoad = async ({ locals, url }) => {
 	const path = url.pathname;
-	// Public application must not expose a logged-in user's staff context or redirect a parent.
-	if (isSqliteSimulationMode() && (path === '/apply' || path === '/apply/success'))
+	// Public intake must not expose a logged-in user's staff context or redirect a parent.
+	if (
+		isSqliteSimulationMode() &&
+		(path === '/apply' ||
+			path === '/apply/success' ||
+			path === '/academy-inquiry' ||
+			path === '/academy-inquiry/success')
+	)
 		return {
 			user: null,
 			academyRole: null,

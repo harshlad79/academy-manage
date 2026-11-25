@@ -10,6 +10,10 @@ import {
 } from '$lib/server/attendance-audit';
 import type { AttendanceStatus } from '$lib/server/models/attendance';
 import {
+	validateAcademyInquiryCreateInput,
+	type AcademyInquiryCreateInput
+} from '$lib/server/models/academy-inquiry';
+import {
 	defaultInviteExpiresAt,
 	validateInviteChannelFields
 } from '$lib/server/models/academy-invite';
@@ -79,6 +83,25 @@ function getDatabase(): DatabaseSync {
 			name TEXT NOT NULL,
 			subject TEXT
 		);
+		CREATE TABLE IF NOT EXISTS academy_inquiries (
+			id TEXT PRIMARY KEY,
+			academy_name TEXT NOT NULL,
+			contact_name TEXT NOT NULL,
+			phone TEXT NOT NULL,
+			email TEXT NOT NULL,
+			region TEXT NOT NULL,
+			memo TEXT,
+			status TEXT NOT NULL DEFAULT 'new' CHECK(status IN ('new','contacted','trial','approved','rejected')),
+			trial_days INTEGER CHECK(trial_days >= 1),
+			academy_id TEXT REFERENCES academies(id),
+			processed_by_user_id TEXT,
+			processed_at TEXT,
+			created_at TEXT NOT NULL,
+			updated_at TEXT NOT NULL
+		);
+		CREATE INDEX IF NOT EXISTS academy_inquiries_status ON academy_inquiries(status);
+		CREATE INDEX IF NOT EXISTS academy_inquiries_created_at ON academy_inquiries(created_at DESC);
+		CREATE INDEX IF NOT EXISTS academy_inquiries_email ON academy_inquiries(email);
 		CREATE TABLE IF NOT EXISTS local_academy_invites (
 			id TEXT PRIMARY KEY,
 			academy_id TEXT NOT NULL REFERENCES academies(id),
@@ -3872,6 +3895,33 @@ export function simulationMutateMember(
 		).run(linkedId || null, academyId, userId);
 	}
 	return null;
+}
+
+/** Public platform-level intake only. Never selects or creates an academy or identity. */
+export function simulationCreateAcademyInquiry(input: AcademyInquiryCreateInput): 'ok' | 'invalid' {
+	const validated = validateAcademyInquiryCreateInput(input);
+	if (!validated.ok) return 'invalid';
+	const fields = validated.fields;
+	const now = new Date().toISOString();
+	const db = getDatabase();
+	// One SQLite statement is atomic, including failure in an insert trigger.
+	const result = db
+		.prepare(
+			"INSERT INTO academy_inquiries(id,academy_name,contact_name,phone,email,region,memo,status,created_at,updated_at) VALUES (?,?,?,?,?,?,?,'new',?,?)"
+		)
+		.run(
+			randomUUID(),
+			fields.academyName,
+			fields.contactName,
+			fields.phone,
+			fields.email,
+			fields.region,
+			fields.memo ?? null,
+			now,
+			now
+		);
+	if (result.changes !== 1) throw new Error('Inquiry insert did not persist one row');
+	return 'ok';
 }
 
 export function simulationInquiriesData(

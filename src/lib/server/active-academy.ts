@@ -257,6 +257,7 @@ export function simulationRouteAllowed(
 	route: string | null
 ): boolean {
 	if (route === '/invite/accept') return false;
+	if (route === '/academy-inquiry' || route === '/academy-inquiry/success') return true;
 	if (route === '/' || route === '/apply' || route === '/apply/success') return true;
 	if (!academyId || !role) return false;
 	if (route === '/p' || route === '/p/settings' || route === '/p/receipt/[id]')
