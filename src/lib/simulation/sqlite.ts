@@ -2574,18 +2574,115 @@ export function simulationMarkInvoicePaid(
 	}
 }
 
+export function simulationManualDepositScope(userId: string, academyId: string): string {
+	return createHash('sha256')
+		.update(JSON.stringify(['manual-deposit-v1', academyId, userId]))
+		.digest('hex');
+}
+
+function validManualDepositText(value: string, max: number): boolean {
+	return (
+		typeof value === 'string' &&
+		value.length <= max &&
+		value === value.trim() &&
+		Array.from(value).every((ch) => {
+			const code = ch.charCodeAt(0);
+			return code >= 32 && (code < 127 || code > 159);
+		})
+	);
+}
+
+/** Local manual staging only. A form key identifies one intent, not authorization. */
 export function simulationCreateDeposit(
+	userId: string,
+	selected: string | null | undefined,
+	key: string,
 	amountKrw: number,
 	depositedAt: string,
 	memo: string,
-	academyId = 'academy-demo'
-): void {
-	ensureSimulationSeed();
-	getDatabase()
-		.prepare(
-			'INSERT INTO deposits (id, academy_id, amount_krw, deposited_at, memo, status) VALUES (?, ?, ?, ?, ?, ?)'
-		)
-		.run(`deposit-${randomUUID()}`, academyId, amountKrw, depositedAt, memo || null, 'unmatched');
+	externalRef: string
+): 'ok' | 'forbidden' | 'invalid' | 'conflict' {
+	const db = getDatabase();
+	db.exec('BEGIN IMMEDIATE');
+	try {
+		const stage = () => {
+			const actor =
+				typeof selected === 'string' && selected
+					? selectedSimulationMembership(userId, selected)
+					: null;
+			if (
+				!actor ||
+				!['academy_admin', 'office'].includes(actor.role) ||
+				!key.startsWith(simulationManualDepositScope(userId, actor.academyId) + '_')
+			)
+				return 'forbidden' as const;
+			if (
+				!/^[a-f0-9]{64}_[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(
+					key
+				) ||
+				!validPreviewAmount(amountKrw) ||
+				!validPreviewDate(depositedAt) ||
+				!depositedAt.endsWith('T12:00:00+09:00') ||
+				!validManualDepositText(memo, 200) ||
+				!validManualDepositText(externalRef, 128)
+			)
+				return 'invalid' as const;
+			const id =
+				'deposit-manual-' +
+				createHash('sha256')
+					.update(JSON.stringify([actor.academyId, userId, key]))
+					.digest('hex');
+			const prior = db
+				.prepare(
+					'SELECT academy_id,amount_krw,deposited_at,memo,external_ref,status FROM deposits WHERE id=?'
+				)
+				.get(id) as
+				| {
+						academy_id: string;
+						amount_krw: number;
+						deposited_at: string;
+						memo: string | null;
+						external_ref: string | null;
+						status: string;
+				  }
+				| undefined;
+			if (prior)
+				return prior.academy_id === actor.academyId &&
+					prior.amount_krw === amountKrw &&
+					prior.deposited_at === depositedAt &&
+					prior.memo === (memo || null) &&
+					prior.external_ref === (externalRef || null) &&
+					['unmatched', 'matched'].includes(prior.status)
+					? ('ok' as const)
+					: ('conflict' as const);
+			// Keep legacy duplicates intact. Serialize reference check and insert, including matched history.
+			if (
+				externalRef &&
+				db
+					.prepare('SELECT 1 FROM deposits WHERE academy_id=? AND external_ref=?')
+					.get(actor.academyId, externalRef)
+			)
+				return 'conflict' as const;
+			db.prepare(
+				'INSERT INTO deposits (id,academy_id,amount_krw,deposited_at,memo,external_ref,status) VALUES (?,?,?,?,?,?,?)'
+			).run(
+				id,
+				actor.academyId,
+				amountKrw,
+				depositedAt,
+				memo || null,
+				externalRef || null,
+				'unmatched'
+			);
+			return 'ok' as const;
+		};
+		const result = stage();
+		db.exec('COMMIT');
+		return result;
+	} catch (error) {
+		db.exec('ROLLBACK');
+		throw error;
+	}
 }
 
 export function simulationAcademyMembersData(academyIdHex: string) {

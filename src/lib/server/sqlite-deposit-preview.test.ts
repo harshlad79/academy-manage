@@ -906,4 +906,190 @@ describe('SQLite scoped bank deposit reconciliation preview', () => {
 		await expect(page(locals('r28-foreign', a, true))).rejects.toMatchObject({ status: 403 });
 		expect(snapshot()).toEqual(before);
 	});
+	it('R33 stages a manual pending deposit with exact reference, safe retry and distinct no-reference intents', async () => {
+		const action = actions.registerInboundDeposit!;
+		const key = (id: string, academy: string, uuid: string) =>
+			createHash('sha256')
+				.update(JSON.stringify(['manual-deposit-v1', academy, id]))
+				.digest('hex') +
+			'_' +
+			uuid;
+		const body = {
+			amountKrw: '73301',
+			depositedAt: '2026-11-02',
+			memo: 'R33 synthetic',
+			externalRef: 'R33-Exact/01',
+			manualDepositKey: key('testuser', a, '11111111-1111-4111-8111-111111111111')
+		};
+		const submit = (fields = body, l = locals()) =>
+			action({
+				locals: l,
+				request: new Request('http://localhost/payments', {
+					method: 'POST',
+					body: new URLSearchParams(fields)
+				})
+			} as Parameters<typeof action>[0]);
+		deposit('r33-foreign', 73301, body.externalRef, b);
+		db.prepare('UPDATE academy_flags SET billing_auto_import=0 WHERE academy_id=?').run(a);
+		try {
+			const loaded = (await page())!;
+			const formKey = loaded.manualDepositKey!;
+			expect(formKey).toMatch(/^[a-f0-9]{64}_[a-f0-9-]{36}$/);
+			expect(render(Page, { props: { data: loaded } as never }).body).toContain(
+				'name="manualDepositKey" value="' + formKey + '"'
+			);
+			body.manualDepositKey = formKey;
+			const before = snapshot();
+			expect(await submit()).toMatchObject({ success: true });
+			const after = snapshot();
+			expect(after.deposits).toHaveLength(before.deposits.length + 1);
+			expect(after.deposits).toEqual(
+				expect.arrayContaining([
+					expect.objectContaining({
+						academy_id: a,
+						amount_krw: 73301,
+						deposited_at: date,
+						memo: body.memo,
+						external_ref: body.externalRef,
+						status: 'unmatched'
+					})
+				])
+			);
+			expect({ ...after, deposits: before.deposits }).toEqual(before);
+			expect(await submit()).toMatchObject({ success: true });
+			expect(await submit({ ...body, amountKrw: '73302' })).toMatchObject({ status: 409 });
+			expect(
+				await submit(
+					{
+						...body,
+						manualDepositKey: key('r28-office', a, '22222222-2222-4222-8222-222222222222')
+					},
+					locals('r28-office')
+				)
+			).toMatchObject({ status: 409 });
+			expect(snapshot()).toEqual(after);
+			for (const uuid of [
+				'33333333-3333-4333-8333-333333333333',
+				'44444444-4444-4444-8444-444444444444'
+			]) {
+				const noRef = { ...body, externalRef: '', manualDepositKey: key('r28-office', a, uuid) };
+				expect(await submit(noRef, locals('r28-office'))).toMatchObject({ success: true });
+				expect(await submit(noRef, locals('r28-office'))).toMatchObject({ success: true });
+			}
+			expect(snapshot().deposits).toHaveLength(after.deposits.length + 2);
+			expect({ ...snapshot(), deposits: before.deposits }).toEqual(before);
+			const data = await page();
+			expect(render(Page, { props: { data } as never }).body).toMatch(
+				/name="manualDepositKey" value="[a-f0-9]{64}_[a-f0-9-]{36}"/
+			);
+		} finally {
+			db.prepare('UPDATE academy_flags SET billing_auto_import=1 WHERE academy_id=?').run(a);
+		}
+	});
+	it('R33 rejects malformed, stale, unauthorized, duplicate and failed manual deposits without writes', async () => {
+		const action = actions.registerInboundDeposit!;
+		const key =
+			createHash('sha256')
+				.update(JSON.stringify(['manual-deposit-v1', a, 'testuser']))
+				.digest('hex') + '_55555555-5555-4555-8555-555555555555';
+		const body = {
+			amountKrw: '73303',
+			depositedAt: '2026-11-02',
+			memo: 'R33 invalid fixture',
+			externalRef: 'R33-denied',
+			manualDepositKey: key
+		};
+		const submit = (fields: Record<string, string> = body, l = locals()) =>
+			action({
+				locals: l,
+				request: new Request('http://localhost/payments', {
+					method: 'POST',
+					body: new URLSearchParams(fields)
+				})
+			} as Parameters<typeof action>[0]);
+		const before = snapshot();
+		const malformed: Record<string, string>[] = [
+			{ amountKrw: '1e3' },
+			{ amountKrw: '1,2' },
+			{ amountKrw: '0' },
+			{ amountKrw: '1000000001' },
+			{ depositedAt: '2026-02-31' },
+			{ memo: 'x'.repeat(201) },
+			{ externalRef: 'x'.repeat(129) },
+			{ externalRef: 'a\n b' },
+			{ academyId: b },
+			{ manualDepositKey: '' }
+		];
+		for (const fields of malformed) {
+			expect(await submit({ ...body, ...fields })).toMatchObject({ status: 400 });
+		}
+		expect(await submit(body, locals('r28-teacher', a, true))).toMatchObject({ status: 403 });
+		expect(await submit(body, locals('r28-foreign', a, true))).toMatchObject({ status: 403 });
+		expect(await submit(body, locals('r28-office', a))).toMatchObject({ status: 403 });
+		expect(await submit(body, locals('r28-foreign', b))).toMatchObject({ status: 403 });
+		expect(await submit({ ...body, externalRef: 'r28-ref' })).toMatchObject({ status: 409 });
+		expect(snapshot()).toEqual(before);
+		const duplicate = new URLSearchParams(body);
+		duplicate.append('amountKrw', '73303');
+		expect(
+			await action({
+				locals: locals(),
+				request: new Request('http://localhost/payments', { method: 'POST', body: duplicate })
+			} as Parameters<typeof action>[0])
+		).toMatchObject({ status: 400 });
+		expect(snapshot()).toEqual(before);
+		db.exec(
+			"INSERT INTO memberships(user_id,academy_id,role) VALUES ('testuser','r28-b','academy_admin')"
+		);
+		try {
+			const dual = snapshot();
+			expect(await submit(body, locals('testuser', b))).toMatchObject({ status: 403 });
+			expect(snapshot()).toEqual(dual);
+		} finally {
+			db.exec("DELETE FROM memberships WHERE user_id='testuser' AND academy_id='r28-b'");
+		}
+		db.exec(
+			"INSERT INTO users(id,name,email) VALUES ('r33-parent','Parent fixture','r33-parent@example.test'); INSERT INTO memberships(user_id,academy_id,role) VALUES ('r33-parent','academy-demo','parent')"
+		);
+		try {
+			const protectedRows = snapshot();
+			const parentKey =
+				createHash('sha256')
+					.update(JSON.stringify(['manual-deposit-v1', a, 'r33-parent']))
+					.digest('hex') + '_66666666-6666-4666-8666-666666666666';
+			expect(
+				await submit({ ...body, manualDepositKey: parentKey }, locals('r33-parent', a, true))
+			).toMatchObject({ status: 403 });
+			expect(snapshot()).toEqual(protectedRows);
+		} finally {
+			db.exec(
+				"DELETE FROM memberships WHERE user_id='r33-parent'; DELETE FROM users WHERE id='r33-parent'"
+			);
+		}
+		const stale = locals('r28-office');
+		const officeKey = (await page(stale))!.manualDepositKey!;
+		expect(officeKey).toBeTruthy();
+		db.exec("DELETE FROM memberships WHERE user_id='r28-office' AND academy_id='academy-demo'");
+		try {
+			const revoked = snapshot();
+			expect(await submit({ ...body, manualDepositKey: officeKey }, stale)).toMatchObject({
+				status: 403
+			});
+			expect(snapshot()).toEqual(revoked);
+		} finally {
+			db.exec(
+				"INSERT INTO memberships(user_id,academy_id,role) VALUES ('r28-office','academy-demo','office')"
+			);
+		}
+		db.exec(
+			"CREATE TRIGGER r33_abort BEFORE INSERT ON deposits WHEN NEW.external_ref='R33-denied' BEGIN SELECT RAISE(ABORT,'synthetic failure'); END"
+		);
+		try {
+			const pre = snapshot();
+			expect(await submit()).toMatchObject({ status: 503 });
+			expect(snapshot()).toEqual(pre);
+		} finally {
+			db.exec('DROP TRIGGER r33_abort');
+		}
+	});
 });

@@ -299,8 +299,8 @@
 				</h2>
 				<p class="mt-1 text-sm text-gray-600">
 					SQLite 시뮬레이션 · 저장된 미매칭 입금 및 합성 오픈뱅킹 입금의 조회 전용 제안입니다. 합성
-					입금만 미매칭으로 등록할 수 있습니다. 저장된 입금의 단일 후보만 직원이 명시적으로 수납
-					확정할 수 있습니다. 실제 은행 연결이나 송금은 지원하지 않습니다.
+					입금과 수기 입력을 미매칭으로 등록할 수 있습니다. 저장된 입금의 단일 후보만 직원이
+					명시적으로 수납 확정할 수 있습니다. 실제 은행 연결이나 송금은 지원하지 않습니다.
 				</p>
 				{#if !data.localDepositPreview.enabled}
 					<p class="mt-3 text-sm text-gray-600" role="status">
@@ -524,70 +524,83 @@
 			</form>
 		{/if}
 
-		<form
-			method="POST"
-			action="?/registerInboundDeposit"
-			class="mt-8 flex flex-wrap items-end gap-3 border-t border-gray-200 pt-6"
-		>
-			<p class="w-full text-sm font-medium text-gray-900">미매칭 입금 등록(MVP)</p>
-			<p class="w-full text-xs text-gray-500">
-				오픈뱅킹 피드를 받기 전까지 실제 계좌 입금을 여기에 수기로 적습니다. 금액이 같은 미납 청구만
-				매칭할 수 있습니다.
-			</p>
-			<div>
-				<label for="depAmountKrw" class="block text-xs font-medium text-gray-600">금액(원)</label>
-				<input
-					id="depAmountKrw"
-					name="amountKrw"
-					type="text"
-					inputmode="numeric"
-					required
-					placeholder="120000"
-					class="mt-1 w-32 rounded-md border border-gray-300 px-3 py-2 text-sm shadow-sm focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500"
-				/>
-			</div>
-			<div>
-				<label for="depositedAt" class="block text-xs font-medium text-gray-600">입금일</label>
-				<input
-					id="depositedAt"
-					name="depositedAt"
-					type="date"
-					required
-					value={data.defaultDueDate}
-					class="mt-1 rounded-md border border-gray-300 px-3 py-2 text-sm shadow-sm focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500"
-				/>
-			</div>
-			<div>
-				<label for="externalRef" class="block text-xs font-medium text-gray-600"
-					>거래 참조(선택)</label
-				>
-				<input
-					id="externalRef"
-					name="externalRef"
-					type="text"
-					maxlength="128"
-					placeholder="은행 거래번호 등"
-					class="mt-1 min-w-[10rem] rounded-md border border-gray-300 px-3 py-2 text-sm shadow-sm focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500"
-				/>
-			</div>
-			<div>
-				<label for="depMemo" class="block text-xs font-medium text-gray-600">입금 표시(선택)</label>
-				<input
-					id="depMemo"
-					name="memo"
-					type="text"
-					maxlength="200"
-					placeholder="입금자 표시 이름"
-					class="mt-1 min-w-[12rem] rounded-md border border-gray-300 px-3 py-2 text-sm shadow-sm focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500"
-				/>
-			</div>
-			<button
-				type="submit"
-				class="rounded-md bg-slate-700 px-4 py-2 text-sm font-medium text-white hover:bg-slate-600"
+		{#if data.localDepositPreview === null || data.manualDepositKey}
+			<form
+				method="POST"
+				action="?/registerInboundDeposit"
+				class="mt-8 flex flex-wrap items-end gap-3 border-t border-gray-200 pt-6"
 			>
-				입금 줄 추가
-			</button>
-		</form>
+				{#if data.manualDepositKey}<input
+						type="hidden"
+						name="manualDepositKey"
+						value={data.manualDepositKey}
+					/>{/if}
+				<p class="w-full text-sm font-medium text-gray-900">미매칭 입금 등록(MVP)</p>
+				<p class="w-full text-xs text-gray-500">
+					{#if data.localDepositPreview !== null}
+						SQLite 시뮬레이션용 미매칭 입금만 등록합니다. 청구나 수납 기록은 변경하지 않습니다.
+					{:else}
+						오픈뱅킹 피드를 받기 전까지 실제 계좌 입금을 여기에 수기로 적습니다. 금액이 같은 미납
+						청구만 매칭할 수 있습니다.
+					{/if}
+				</p>
+				<div>
+					<label for="depAmountKrw" class="block text-xs font-medium text-gray-600">금액(원)</label>
+					<input
+						id="depAmountKrw"
+						name="amountKrw"
+						type="text"
+						inputmode="numeric"
+						required
+						placeholder="120000"
+						class="mt-1 w-32 rounded-md border border-gray-300 px-3 py-2 text-sm shadow-sm focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500"
+					/>
+				</div>
+				<div>
+					<label for="depositedAt" class="block text-xs font-medium text-gray-600">입금일</label>
+					<input
+						id="depositedAt"
+						name="depositedAt"
+						type="date"
+						required
+						value={data.defaultDueDate}
+						class="mt-1 rounded-md border border-gray-300 px-3 py-2 text-sm shadow-sm focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500"
+					/>
+				</div>
+				<div>
+					<label for="externalRef" class="block text-xs font-medium text-gray-600"
+						>거래 참조(선택)</label
+					>
+					<input
+						id="externalRef"
+						name="externalRef"
+						type="text"
+						maxlength="128"
+						placeholder="은행 거래번호 등"
+						class="mt-1 min-w-[10rem] rounded-md border border-gray-300 px-3 py-2 text-sm shadow-sm focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500"
+					/>
+				</div>
+				<div>
+					<label for="depMemo" class="block text-xs font-medium text-gray-600"
+						>입금 표시(선택)</label
+					>
+					<input
+						id="depMemo"
+						name="memo"
+						type="text"
+						maxlength="200"
+						placeholder="입금자 표시 이름"
+						class="mt-1 min-w-[12rem] rounded-md border border-gray-300 px-3 py-2 text-sm shadow-sm focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500"
+					/>
+				</div>
+				<button
+					type="submit"
+					class="rounded-md bg-slate-700 px-4 py-2 text-sm font-medium text-white hover:bg-slate-600"
+				>
+					입금 줄 추가
+				</button>
+			</form>
+		{/if}
 
 		{#if data.localDepositPreview === null && data.pendingDeposits.length > 0}
 			<div class="mt-8 rounded-lg border border-gray-200 bg-white p-4 shadow-sm">

@@ -40,6 +40,7 @@ import type { Actions, PageServerLoad } from './$types';
 import { isSqliteSimulationMode } from '$lib/server/simulation-mode';
 import {
 	simulationCreateDeposit,
+	simulationManualDepositScope,
 	simulationDepositPreview,
 	simulationDepositMatchScope,
 	simulationConfirmDeposit,
@@ -210,6 +211,10 @@ export const load: PageServerLoad = async ({ url, locals }) => {
 		return {
 			...simulation,
 			partialReceiptScope,
+			manualDepositKey:
+				partialReceiptScope && locals.simulationAcademyId === actor.academyId
+					? simulationManualDepositScope(locals.user!.id, actor.academyId) + '_' + randomUUID()
+					: null,
 			partialReceiptKeys: partialReceiptScope
 				? Object.fromEntries(
 						simulation.rows
@@ -348,6 +353,7 @@ export const load: PageServerLoad = async ({ url, locals }) => {
 		return {
 			rows,
 			partialReceiptScope: null,
+			manualDepositKey: null,
 			partialReceiptKeys: null,
 			matchingLines,
 			pendingDeposits,
@@ -372,6 +378,7 @@ export const load: PageServerLoad = async ({ url, locals }) => {
 		return {
 			rows: [] as PaymentsInvoiceRow[],
 			partialReceiptScope: null,
+			manualDepositKey: null,
 			partialReceiptKeys: null,
 			matchingLines: [] as PaymentsInvoiceRow[],
 			pendingDeposits: [] as {
@@ -664,20 +671,59 @@ export const actions: Actions = {
 		if (!rg.ok) return failFromGate(rg);
 		const data = await request.formData();
 		if (isSqliteSimulationMode()) {
-			const amount = parseAmount(String(data.get('amountKrw') ?? ''));
-			if ('error' in amount) return fail(400, { error: amount.error });
-			const depositedAt = String(data.get('depositedAt') ?? '').trim();
-			if (!isYmdSeoulCalendarDate(depositedAt))
-				return fail(400, { error: '입금일이 올바르지 않습니다.' });
-			const actor = simulationFinanceActor(locals.user?.id ?? '', locals.simulationAcademyId);
-			if (!actor) return fail(403, { error: '수납 권한이 없습니다.' });
-			simulationCreateDeposit(
-				amount.value,
-				`${depositedAt}T12:00:00+09:00`,
-				String(data.get('memo') ?? '').trim(),
-				actor.academyId
-			);
-			return { success: true as const };
+			const required = ['amountKrw', 'depositedAt', 'manualDepositKey'];
+			const optional = ['memo', 'externalRef'];
+			if (
+				Array.from(data.keys()).some((key) => ![...required, ...optional].includes(key)) ||
+				required.some(
+					(key) => data.getAll(key).length !== 1 || typeof data.get(key) !== 'string'
+				) ||
+				optional.some(
+					(key) =>
+						data.getAll(key).length > 1 || (data.has(key) && typeof data.get(key) !== 'string')
+				)
+			)
+				return fail(400, { error: '입금 등록 요청이 올바르지 않습니다.' });
+			const raw = data.get('amountKrw') as string;
+			const depositedAt = data.get('depositedAt') as string;
+			const key = data.get('manualDepositKey') as string;
+			const memo = (data.get('memo') as string | null) ?? '';
+			const externalRef = (data.get('externalRef') as string | null) ?? '';
+			if (
+				!/^[1-9][0-9]{0,9}$/.test(raw) ||
+				Number(raw) > MAX_AMOUNT ||
+				!isYmdSeoulCalendarDate(depositedAt) ||
+				!/^[a-f0-9]{64}_[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(
+					key
+				) ||
+				memo.length > MAX_MEMO ||
+				externalRef.length > MAX_EXT_REF ||
+				Array.from(memo + externalRef).some((ch) => {
+					const code = ch.charCodeAt(0);
+					return code < 32 || (code >= 127 && code <= 159);
+				})
+			)
+				return fail(400, { error: '입금 등록 요청이 올바르지 않습니다.' });
+			try {
+				const result = simulationCreateDeposit(
+					locals.user?.id ?? '',
+					locals.simulationAcademyId,
+					key,
+					Number(raw),
+					depositedAt + 'T12:00:00+09:00',
+					memo.trim(),
+					externalRef.trim()
+				);
+				if (result === 'forbidden')
+					return fail(403, { error: '입금 등록 권한이 없거나 학원 선택이 변경되었습니다.' });
+				if (result === 'invalid')
+					return fail(400, { error: '입금 등록 요청이 올바르지 않습니다.' });
+				if (result === 'conflict')
+					return fail(409, { error: '이미 등록된 요청 또는 거래 참조와 충돌합니다.' });
+				return { success: true as const };
+			} catch {
+				return fail(503, { error: '입금 등록을 완료하지 못했습니다.' });
+			}
 		}
 		let academyId;
 		try {
