@@ -53,8 +53,13 @@
 	<p class="mt-2 text-sm text-gray-600">
 		공개 폼(<a href={resolve('/academy-inquiry')} class="text-indigo-600 hover:text-indigo-800"
 			>/academy-inquiry</a
-		>) 접수 건을 검토합니다. 체험 승인 시 원장 <span class="font-medium">academy_admin</span> 이메일 초대가
-		생성되며, trial 기간에는 외부 메일이 차단되므로 수락 링크를 복사해 전달하세요.
+		>) 접수 건을 검토합니다.
+		{#if data.localReadOnly}
+			SQLite에서는 조회와 상태 필터만 지원합니다. 문의 처리 및 초대는 지원하지 않습니다.
+		{:else}
+			체험 승인 시 원장 <span class="font-medium">academy_admin</span> 이메일 초대가 생성되며, trial 기간에는
+			외부 메일이 차단되므로 수락 링크를 복사해 전달하세요.
+		{/if}
 	</p>
 
 	{#if data.noticeMessage}
@@ -138,63 +143,67 @@
 							{/if}
 						</td>
 						<td class="px-4 py-2 align-top">
-							<div class="flex flex-col gap-2">
-								{#if row.status === 'new'}
-									<form method="POST" action="?/markContacted" class="inline">
-										<input type="hidden" name="inquiryId" value={row.id} />
-										<button
-											type="submit"
-											class="text-sm font-medium text-violet-700 hover:text-violet-900"
+							{#if data.localReadOnly}
+								<span class="text-xs text-gray-500">조회 전용</span>
+							{:else}
+								<div class="flex flex-col gap-2">
+									{#if row.status === 'new'}
+										<form method="POST" action="?/markContacted" class="inline">
+											<input type="hidden" name="inquiryId" value={row.id} />
+											<button
+												type="submit"
+												class="text-sm font-medium text-violet-700 hover:text-violet-900"
+											>
+												연락 완료
+											</button>
+										</form>
+									{/if}
+									{#if row.status === 'new' || row.status === 'contacted'}
+										<form
+											method="POST"
+											action="?/approveTrial"
+											class="flex flex-wrap items-end gap-2"
 										>
-											연락 완료
-										</button>
-									</form>
-								{/if}
-								{#if row.status === 'new' || row.status === 'contacted'}
-									<form
-										method="POST"
-										action="?/approveTrial"
-										class="flex flex-wrap items-end gap-2"
-									>
-										<input type="hidden" name="inquiryId" value={row.id} />
-										<label class="sr-only" for="trial-days-{row.id}">체험 일수</label>
-										<input
-											id="trial-days-{row.id}"
-											name="trialDays"
-											type="number"
-											min="1"
-											value="7"
-											class="w-14 rounded border border-gray-300 px-2 py-1 text-xs"
-										/>
-										<button
-											type="submit"
-											class="text-sm font-medium text-indigo-600 hover:text-indigo-800"
-										>
-											체험 승인
-										</button>
-									</form>
-									<form method="POST" action="?/reject" class="inline">
-										<input type="hidden" name="inquiryId" value={row.id} />
-										<button
-											type="submit"
-											class="text-sm font-medium text-red-600 hover:text-red-800"
-										>
-											거절
-										</button>
-									</form>
-								{/if}
-								{#if row.status === 'trial'}
-									<form method="POST" action="?/approveActive" class="inline">
-										<input type="hidden" name="inquiryId" value={row.id} />
-										<button
-											type="submit"
-											class="text-sm font-medium text-emerald-700 hover:text-emerald-900"
-										>
-											정식 승인
-										</button>
-									</form>
-								{/if}
-							</div>
+											<input type="hidden" name="inquiryId" value={row.id} />
+											<label class="sr-only" for="trial-days-{row.id}">체험 일수</label>
+											<input
+												id="trial-days-{row.id}"
+												name="trialDays"
+												type="number"
+												min="1"
+												value="7"
+												class="w-14 rounded border border-gray-300 px-2 py-1 text-xs"
+											/>
+											<button
+												type="submit"
+												class="text-sm font-medium text-indigo-600 hover:text-indigo-800"
+											>
+												체험 승인
+											</button>
+										</form>
+										<form method="POST" action="?/reject" class="inline">
+											<input type="hidden" name="inquiryId" value={row.id} />
+											<button
+												type="submit"
+												class="text-sm font-medium text-red-600 hover:text-red-800"
+											>
+												거절
+											</button>
+										</form>
+									{/if}
+									{#if row.status === 'trial'}
+										<form method="POST" action="?/approveActive" class="inline">
+											<input type="hidden" name="inquiryId" value={row.id} />
+											<button
+												type="submit"
+												class="text-sm font-medium text-emerald-700 hover:text-emerald-900"
+											>
+												정식 승인
+											</button>
+										</form>
+									{/if}
+								</div>
+							{/if}
 						</td>
 					</tr>
 					{#if expandedId === row.id}
@@ -225,12 +234,14 @@
 										<div>
 											<dt class="text-xs font-medium text-gray-500">연결 학원</dt>
 											<dd class="mt-0.5">
-												<a
-													href={resolve(`/platform/academies/${row.academyIdHex}/members`)}
-													class="font-medium text-indigo-600 hover:text-indigo-800"
-												>
-													멤버·초대 관리 →
-												</a>
+												{#if !data.localReadOnly}
+													<a
+														href={resolve(`/platform/academies/${row.academyIdHex}/members`)}
+														class="font-medium text-indigo-600 hover:text-indigo-800"
+													>
+														멤버·초대 관리 →
+													</a>
+												{/if}
 												<span class="mt-0.5 block font-mono text-[11px] text-gray-500"
 													>{row.academyIdHex}</span
 												>
@@ -238,7 +249,7 @@
 										</div>
 									{/if}
 								</dl>
-								{#if row.inviteAcceptUrl}
+								{#if !data.localReadOnly && row.inviteAcceptUrl}
 									<div class="mt-4 rounded-md border border-sky-200 bg-sky-50/80 p-3">
 										<p class="text-xs font-medium text-sky-950">
 											원장 초대 수락 링크 (trial 중 메일 차단)

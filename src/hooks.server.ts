@@ -70,6 +70,12 @@ export const handle: Handle = async ({ event, resolve }) => {
 		enforceSimulationRoute(event.locals, event.route.id);
 		if (
 			isSqliteSimulationMode() &&
+			event.route.id === '/platform/inquiries' &&
+			!['GET', 'HEAD'].includes(event.request.method)
+		)
+			error(405, 'SQLite 학원 등록 문의는 조회만 지원합니다.');
+		if (
+			isSqliteSimulationMode() &&
 			event.route.id === '/settings/members' &&
 			!['GET', 'HEAD'].includes(event.request.method) &&
 			!(

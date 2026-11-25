@@ -1,4 +1,4 @@
-import { fail, redirect } from '@sveltejs/kit';
+import { error, fail, redirect } from '@sveltejs/kit';
 import { Types } from 'mongoose';
 import { isOidHex } from '$lib/server/active-academy';
 import connectDB from '$lib/server/db';
@@ -77,14 +77,23 @@ async function dispatchInviteEmail(
 }
 
 export const load: PageServerLoad = async ({ locals, url }) => {
-	ensurePlatformSuperAdmin(locals);
+	const membership = ensurePlatformSuperAdmin(locals);
 
 	const statusRaw = url.searchParams.get('status')?.trim() ?? '';
 	const statusFilter =
 		statusRaw && INQUIRY_STATUSES.includes(statusRaw as AcademyInquiryStatus)
 			? (statusRaw as AcademyInquiryStatus)
 			: null;
-	if (isSqliteSimulationMode()) return simulationInquiriesData(statusFilter);
+	if (isSqliteSimulationMode()) {
+		const data = simulationInquiriesData(
+			locals.user!.id,
+			locals.simulationAcademyId,
+			membership.role,
+			statusFilter
+		);
+		if (!data) error(403, '플랫폼 문의 조회 권한이 없습니다.');
+		return data;
+	}
 
 	await connectDB();
 
@@ -120,6 +129,7 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 	const inviteAcceptOrigin = resolveInviteMailOrigin(process.env as InviteMailEnv, url.origin);
 
 	return {
+		localReadOnly: false,
 		statusFilter,
 		statusOptions: INQUIRY_STATUSES,
 		inviteAcceptOrigin,
@@ -155,6 +165,8 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 export const actions: Actions = {
 	markContacted: async ({ request, locals }) => {
 		ensurePlatformSuperAdmin(locals);
+		if (isSqliteSimulationMode())
+			return fail(403, { error: 'SQLite 학원 등록 문의는 조회만 지원합니다.' });
 		const fd = await request.formData();
 		const inquiryId = parseInquiryId(fd.get('inquiryId'));
 		if (!inquiryId) return fail(400, { error: '잘못된 문의 ID입니다.' });
@@ -173,6 +185,8 @@ export const actions: Actions = {
 
 	approveTrial: async ({ request, locals, url }) => {
 		ensurePlatformSuperAdmin(locals);
+		if (isSqliteSimulationMode())
+			return fail(403, { error: 'SQLite 학원 등록 문의는 조회만 지원합니다.' });
 		const userId = locals.user?.id;
 		if (!userId) return fail(401, { error: '로그인이 필요합니다.' });
 
@@ -210,6 +224,8 @@ export const actions: Actions = {
 
 	approveActive: async ({ request, locals }) => {
 		ensurePlatformSuperAdmin(locals);
+		if (isSqliteSimulationMode())
+			return fail(403, { error: 'SQLite 학원 등록 문의는 조회만 지원합니다.' });
 		const userId = locals.user?.id;
 		if (!userId) return fail(401, { error: '로그인이 필요합니다.' });
 
@@ -231,6 +247,8 @@ export const actions: Actions = {
 
 	reject: async ({ request, locals }) => {
 		ensurePlatformSuperAdmin(locals);
+		if (isSqliteSimulationMode())
+			return fail(403, { error: 'SQLite 학원 등록 문의는 조회만 지원합니다.' });
 		const userId = locals.user?.id;
 		if (!userId) return fail(401, { error: '로그인이 필요합니다.' });
 

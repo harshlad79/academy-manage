@@ -11,7 +11,8 @@ import {
 import type { AttendanceStatus } from '$lib/server/models/attendance';
 import {
 	validateAcademyInquiryCreateInput,
-	type AcademyInquiryCreateInput
+	type AcademyInquiryCreateInput,
+	type AcademyInquiryStatus
 } from '$lib/server/models/academy-inquiry';
 import {
 	defaultInviteExpiresAt,
@@ -3924,15 +3925,77 @@ export function simulationCreateAcademyInquiry(input: AcademyInquiryCreateInput)
 	return 'ok';
 }
 
+type LocalInquiryRow = {
+	id: string;
+	academyName: string;
+	contactName: string;
+	phone: string;
+	email: string;
+	region: string;
+	memo: string | null;
+	status: AcademyInquiryStatus;
+	trialDays: number | null;
+	academyIdHex: string | null;
+	processedAt: string | null;
+	createdAt: string;
+};
+
+function validInquiryDate(value: string | null): string | null {
+	if (!value || !Number.isFinite(Date.parse(value))) return null;
+	return new Date(value).toISOString();
+}
+
+/** Keep the existing demo-selected platform boundary, and recheck persisted authority. */
 export function simulationInquiriesData(
-	statusFilter: 'new' | 'contacted' | 'trial' | 'approved' | 'rejected' | null
+	userId: string,
+	selected: string | null | undefined,
+	expectedRole: SimulationRole,
+	statusFilter: AcademyInquiryStatus | null
 ) {
-	return {
-		statusFilter,
-		statusOptions: ['new', 'contacted', 'trial', 'approved', 'rejected'] as const,
-		inviteAcceptOrigin: 'http://localhost:5173',
-		notice: null as string | null,
-		noticeMessage: null as string | null,
-		rows: []
-	};
+	if (selected !== 'academy-demo' || expectedRole !== 'super_admin' || !userId) return null;
+	const db = getDatabase();
+	db.exec('BEGIN');
+	try {
+		const actor = selectedSimulationMembership(userId, selected);
+		if (!actor || actor.role !== 'super_admin') {
+			db.exec('COMMIT');
+			return null;
+		}
+		const rows = db
+			.prepare(
+				"SELECT i.id,i.academy_name AS academyName,i.contact_name AS contactName,i.phone,i.email,i.region,i.memo,i.status,i.trial_days AS trialDays,a.id AS academyIdHex,i.processed_at AS processedAt,i.created_at AS createdAt FROM academy_inquiries i LEFT JOIN academies a ON i.academy_id=a.id AND i.status IN ('trial','approved') AND a.status IN ('active','trial','inactive') WHERE i.status IN ('new','contacted','trial','approved','rejected') AND (? IS NULL OR i.status=?) AND julianday(i.created_at) IS NOT NULL ORDER BY julianday(i.created_at) DESC,i.id ASC LIMIT 200"
+			)
+			.all(statusFilter, statusFilter) as LocalInquiryRow[];
+		const result = {
+			localReadOnly: true,
+			statusFilter,
+			statusOptions: ['new', 'contacted', 'trial', 'approved', 'rejected'] as const,
+			inviteAcceptOrigin: null,
+			notice: null as string | null,
+			noticeMessage: null as string | null,
+			rows: rows.flatMap((row) => {
+				const createdAt = validInquiryDate(row.createdAt);
+				if (!createdAt) return [];
+				return [
+					{
+						...row,
+						createdAt,
+						processedAt: validInquiryDate(row.processedAt),
+						trialDays:
+							row.trialDays !== null && Number.isSafeInteger(row.trialDays) && row.trialDays >= 1
+								? row.trialDays
+								: null,
+						inviteToken: null,
+						inviteExpiresAt: null,
+						inviteAcceptUrl: null
+					}
+				];
+			})
+		};
+		db.exec('COMMIT');
+		return result;
+	} catch (err) {
+		db.exec('ROLLBACK');
+		throw err;
+	}
 }
