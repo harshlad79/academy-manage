@@ -60,8 +60,8 @@
 	<h1 class="text-2xl font-semibold text-gray-900">상담·대기</h1>
 	<p class="mt-2 text-sm text-gray-600">
 		{#if data.localRegistrationOnly}
-			SQLite 시뮬레이션에서는 선택한 학원의 상담 직접 등록과 상태별 조회를 지원합니다. 공개 신청,
-			상태 변경, 학생 전환은 아직 지원하지 않습니다.
+			SQLite 시뮬레이션에서는 선택한 학원의 상담 직접 등록, 상세 조회 및 일반 상태 변경을
+			지원합니다. 공개 신청과 학생 전환은 아직 지원하지 않습니다.
 		{:else}
 			학부모 공개 신청(<code class="font-mono text-[11px]">/apply?a=…</code>)과 행정 직접 입력 건을
 			상태별로 관리합니다. 전환 시 학생 문서가 생성되며, 첫 수강 등록 시 수강 등록 일시가
@@ -269,7 +269,40 @@
 							{/if}
 							<td class="px-4 py-2 align-top">
 								{#if data.localRegistrationOnly}
-									<span class="text-xs text-gray-500">조회 전용</span>
+									{#if data.detailIds.includes(row.id)}
+										<a
+											class="text-sm font-medium text-indigo-600 hover:text-indigo-800"
+											href={resolve(`/leads/${row.id}`)}>상세 →</a
+										>
+									{/if}
+									{#if data.statusForms[row.id]}
+										<form
+											method="POST"
+											action="?/updateStatus"
+											class="flex flex-wrap items-end gap-1"
+											use:enhance
+										>
+											<input type="hidden" name="leadId" value={row.id} />
+											<input type="hidden" name="statusScope" value={data.statusForms[row.id]} />
+											<label class="sr-only" for="status-{row.id}">상태 변경</label>
+											<select
+												id="status-{row.id}"
+												name="status"
+												class="rounded border border-gray-300 px-2 py-1 text-xs"
+											>
+												{#each data.statusOptions.filter((s) => s !== 'converted') as s (s)}
+													<option value={s} selected={row.status === s}>{STATUS_LABEL[s]}</option>
+												{/each}
+											</select>
+											<button
+												type="submit"
+												class="text-xs font-medium text-gray-700 hover:text-gray-900"
+												>상태 저장</button
+											>
+										</form>
+									{:else}
+										<span class="text-xs text-gray-500">조회 전용</span>
+									{/if}
 								{:else}
 									<div class="flex flex-col gap-2">
 										{#if row.status !== 'converted' && row.status !== 'closed'}

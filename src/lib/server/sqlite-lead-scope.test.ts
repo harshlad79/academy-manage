@@ -308,17 +308,17 @@ describe('SQLite scoped consultation listing and staff registration', () => {
 		expect(await list(actor, 'new')).toMatchObject({ leads: expect.any(Array) });
 		expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
 	});
-	it('keeps unsupported SQLite detail, status, conversion and public apply paths closed', async () => {
+	it('keeps SQLite conversion and public apply closed and denies malformed status requests', async () => {
 		const actor = await context();
 		const before = snapshot();
-		expect(simulationRouteAllowed(demo, 'academy_admin', '/leads/[id]')).toBe(false);
+		expect(simulationRouteAllowed(demo, 'academy_admin', '/leads/[id]')).toBe(true);
 		expect(simulationRouteAllowed(demo, 'academy_admin', '/apply')).toBe(false);
 		await expect(
 			detail({ locals: actor, params: { id: 'r35-foreign' } } as Parameters<typeof detail>[0])
-		).rejects.toMatchObject({ status: 403 });
+		).rejects.toMatchObject({ status: 404 });
 		expect(
 			await act(actor, { leadId: 'r35-foreign', status: 'closed' }, 'updateStatus')
-		).toMatchObject({ status: 403 });
+		).toMatchObject({ status: 400 });
 		expect(await act(actor, { leadId: 'r35-foreign' }, 'convertLead')).toMatchObject({
 			status: 403
 		});
@@ -333,7 +333,7 @@ describe('SQLite scoped consultation listing and staff registration', () => {
 						body: new URLSearchParams({ status: 'closed' })
 					})
 				} as Parameters<typeof action>[0])
-			).toMatchObject({ status: 403 });
+			).toMatchObject({ status: name === 'updateStatus' ? 400 : 403 });
 		}
 		await expect(
 			applyLoad({ url: new URL('http://localhost/apply?a=r35-branch') } as Parameters<

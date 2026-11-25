@@ -15,6 +15,7 @@ import type { Actions, PageServerLoad } from './$types';
 import { isSqliteSimulationMode } from '$lib/server/simulation-mode';
 import { validDirectoryFields } from '$lib/server/sqlite-student-scope';
 import { simulationCreateLead, simulationLeads } from '$lib/simulation/sqlite';
+import { sqliteLeadStatusAction } from '$lib/server/sqlite-lead-status';
 
 const MAX_NAME = 120;
 const MAX_MEMO = 500;
@@ -76,6 +77,8 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 			academyIdHex: scoped.academyId,
 			applyUrl: null,
 			localRegistrationOnly: true,
+			statusForms: scoped.statusForms,
+			detailIds: scoped.detailIds,
 			leads: scoped.leads,
 			dbError: null as string | null
 		};
@@ -95,6 +98,8 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 			academyIdHex,
 			applyUrl: `${url.origin}/apply?a=${academyIdHex}`,
 			localRegistrationOnly: false,
+			statusForms: {} as Record<string, string | null>,
+			detailIds: [] as string[],
 			leads: docs.map((d) => ({
 				id: d._id.toString(),
 				studentName: d.studentName,
@@ -118,6 +123,8 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 			academyIdHex: null as string | null,
 			applyUrl: null as string | null,
 			localRegistrationOnly: false,
+			statusForms: {} as Record<string, string | null>,
+			detailIds: [] as string[],
 			leads: [] as {
 				id: string;
 				studentName: string;
@@ -142,8 +149,7 @@ export const actions: Actions = {
 		if (!rg.ok) return failFromGate(rg);
 		const fd = await request.formData();
 		const status = parseLeadStatus(fd.get('status'));
-		if (isSqliteSimulationMode())
-			return fail(403, { error: 'SQLite 상담 상태 변경은 아직 지원하지 않습니다.' });
+		if (isSqliteSimulationMode()) return sqliteLeadStatusAction(locals, fd);
 
 		let academyId: Types.ObjectId;
 		try {

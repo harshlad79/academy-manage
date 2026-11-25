@@ -1604,6 +1604,83 @@ function selectedLeadStaff(userId: string, selected: string | null | undefined) 
 	return actor && ['academy_admin', 'office'].includes(actor.role) ? actor : null;
 }
 
+export const SIMULATION_ORDINARY_LEAD_STATUSES = [
+	'new',
+	'contacted',
+	'waitlisted',
+	'closed'
+] as const;
+type OrdinaryLeadStatus = (typeof SIMULATION_ORDINARY_LEAD_STATUSES)[number];
+type ScopedLeadRow = SimulationLeadRow & { linkedStudentId: string | null };
+
+const scopedLeadSelect = `
+	SELECT l.id, l.student_name AS studentName, l.guardian_name AS guardianName,
+	l.phone, l.memo, l.source, l.status, s.id AS studentIdHex,
+	l.student_id AS linkedStudentId, NULL AS convertedAt, NULL AS enrolledAt, l.created_at AS createdAt
+	FROM leads l LEFT JOIN students s ON s.id=l.student_id AND s.academy_id=l.academy_id
+	WHERE l.academy_id=?`;
+
+function ordinaryLeadStatus(status: string): status is OrdinaryLeadStatus {
+	return SIMULATION_ORDINARY_LEAD_STATUSES.includes(status as OrdinaryLeadStatus);
+}
+
+function validScopedLeadId(id: string) {
+	return /^[A-Za-z0-9_-]{1,256}$/.test(id);
+}
+
+function readableLead(row: ScopedLeadRow) {
+	return (
+		validScopedLeadId(row.id) &&
+		(ordinaryLeadStatus(row.status) || row.status === 'converted') &&
+		(row.linkedStudentId === null ? row.status !== 'converted' : row.studentIdHex !== null)
+	);
+}
+
+function publicLead(row: ScopedLeadRow): SimulationLeadRow {
+	const { linkedStudentId, ...lead } = row;
+	void linkedStudentId;
+	return lead;
+}
+
+/** Snapshot guard, not a credential: actual membership is always checked separately. */
+function leadStatusScope(actor: SimulationMembership, row: ScopedLeadRow): string | null {
+	if (!readableLead(row) || !ordinaryLeadStatus(row.status) || row.linkedStudentId !== null)
+		return null;
+	return createHash('sha256')
+		.update(
+			JSON.stringify([actor.id, actor.academyId, actor.role, row.id, row.status, row.createdAt])
+		)
+		.digest('hex');
+}
+
+function scopedLead(db: DatabaseSync, academyId: string, id: string) {
+	return db.prepare(scopedLeadSelect + ' AND l.id=?').get(academyId, id) as
+		| ScopedLeadRow
+		| undefined;
+}
+
+export function simulationLeadDetail(
+	userId: string,
+	selected: string | null | undefined,
+	id: string
+) {
+	const db = getDatabase();
+	db.exec('BEGIN');
+	try {
+		const actor = selectedLeadStaff(userId, selected);
+		if (!actor) return { status: 'forbidden' as const };
+		const row = validScopedLeadId(id) ? scopedLead(db, actor.academyId, id) : undefined;
+		if (!row || !readableLead(row)) return { status: 'missing' as const };
+		return {
+			status: 'ok' as const,
+			lead: publicLead(row),
+			statusScope: leadStatusScope(actor, row)
+		};
+	} finally {
+		db.exec('ROLLBACK');
+	}
+}
+
 /** Read the selected academy and its persisted authorization in one snapshot. */
 export function simulationLeads(
 	userId: string,
@@ -1615,18 +1692,17 @@ export function simulationLeads(
 	try {
 		const actor = selectedLeadStaff(userId, selected);
 		if (!actor) return null;
-		const leads = db
+		const rows = db
 			.prepare(
-				`
-			SELECT l.id, l.student_name AS studentName, l.guardian_name AS guardianName,
-			l.phone, l.memo, l.source, l.status, s.id AS studentIdHex,
-			NULL AS convertedAt, NULL AS enrolledAt, l.created_at AS createdAt
-			FROM leads l LEFT JOIN students s ON s.id=l.student_id AND s.academy_id=l.academy_id
-			WHERE l.academy_id=? AND (?='' OR l.status=?)
-			ORDER BY l.created_at DESC,l.id LIMIT 200`
+				scopedLeadSelect + " AND (?='' OR l.status=?) ORDER BY l.created_at DESC,l.id LIMIT 200"
 			)
-			.all(actor.academyId, statusFilter, statusFilter) as SimulationLeadRow[];
-		return { academyId: actor.academyId, leads };
+			.all(actor.academyId, statusFilter, statusFilter) as ScopedLeadRow[];
+		return {
+			academyId: actor.academyId,
+			leads: rows.map(publicLead),
+			statusForms: Object.fromEntries(rows.map((row) => [row.id, leadStatusScope(actor, row)])),
+			detailIds: rows.filter(readableLead).map((row) => row.id)
+		};
 	} finally {
 		db.exec('ROLLBACK');
 	}
@@ -1692,13 +1768,49 @@ export function simulationCreateLead(
 	}
 }
 
-export function simulationUpdateLeadStatus(id: string, status: string): boolean {
-	ensureSimulationSeed();
-	return (
-		getDatabase()
-			.prepare('UPDATE leads SET status = ? WHERE academy_id = ? AND id = ?')
-			.run(status, 'academy-demo', id).changes > 0
-	);
+export function simulationUpdateLeadStatus(
+	userId: string,
+	selected: string | null | undefined,
+	id: string,
+	status: string,
+	scope: string
+): 'ok' | 'forbidden' | 'invalid' | 'missing' | 'conflict' {
+	const db = getDatabase();
+	db.exec('BEGIN IMMEDIATE');
+	try {
+		const actor = selectedLeadStaff(userId, selected);
+		if (!actor) {
+			db.exec('ROLLBACK');
+			return 'forbidden';
+		}
+		if (!ordinaryLeadStatus(status) || !/^[a-f0-9]{64}$/.test(scope) || !validScopedLeadId(id)) {
+			db.exec('ROLLBACK');
+			return 'invalid';
+		}
+		const row = scopedLead(db, actor.academyId, id);
+		if (!row || !readableLead(row)) {
+			db.exec('ROLLBACK');
+			return 'missing';
+		}
+		if (leadStatusScope(actor, row) !== scope) {
+			db.exec('ROLLBACK');
+			return 'conflict';
+		}
+		const result = db
+			.prepare(
+				'UPDATE leads SET status=? WHERE academy_id=? AND id=? AND status=? AND student_id IS NULL'
+			)
+			.run(status, actor.academyId, id, row.status);
+		if (result.changes !== 1) {
+			db.exec('ROLLBACK');
+			return 'conflict';
+		}
+		db.exec('COMMIT');
+		return 'ok';
+	} catch (error) {
+		db.exec('ROLLBACK');
+		throw error;
+	}
 }
 
 export function simulationConvertLead(id: string): string | null {

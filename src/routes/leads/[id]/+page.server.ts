@@ -12,6 +12,8 @@ import {
 } from '$lib/server/rbac';
 import type { Actions, PageServerLoad } from './$types';
 import { isSqliteSimulationMode } from '$lib/server/simulation-mode';
+import { simulationLeadDetail, SIMULATION_ORDINARY_LEAD_STATUSES } from '$lib/simulation/sqlite';
+import { sqliteLeadStatusAction } from '$lib/server/sqlite-lead-status';
 
 function ensureLeadsPageAccess(locals: App.Locals): void {
 	const m = ensureStaffAcademyMember(locals);
@@ -34,7 +36,22 @@ function parseLeadStatus(raw: FormDataEntryValue | null): LeadStatus | null {
 
 export const load: PageServerLoad = async ({ locals, params }) => {
 	ensureLeadsPageAccess(locals);
-	if (isSqliteSimulationMode()) error(403, 'SQLite 상담 상세는 아직 지원하지 않습니다.');
+	if (isSqliteSimulationMode()) {
+		const result = simulationLeadDetail(
+			locals.user?.id ?? '',
+			locals.simulationAcademyId,
+			params.id ?? ''
+		);
+		if (result.status === 'forbidden') error(403, '상담 조회 권한이 없습니다.');
+		if (result.status === 'missing') error(404, '해당 학원에서 상담·대기 건을 찾지 못했습니다.');
+		return {
+			statusOptions: [...SIMULATION_ORDINARY_LEAD_STATUSES] as LeadStatus[],
+			lead: result.lead,
+			statusScope: result.statusScope,
+			localStatusOnly: true,
+			dbError: null as string | null
+		};
+	}
 
 	const leadId = parseObjectId(params.id);
 	if (!leadId) {
@@ -50,6 +67,8 @@ export const load: PageServerLoad = async ({ locals, params }) => {
 
 		return {
 			statusOptions: [...LEAD_STATUSES],
+			localStatusOnly: false,
+			statusScope: null as string | null,
 			lead: {
 				id: doc!._id.toString(),
 				studentName: doc!.studentName,
@@ -69,6 +88,8 @@ export const load: PageServerLoad = async ({ locals, params }) => {
 		console.error('[lead detail load]', e);
 		return {
 			statusOptions: [...LEAD_STATUSES],
+			localStatusOnly: false,
+			statusScope: null as string | null,
 			lead: null as never,
 			dbError: 'MongoDB에 연결할 수 없습니다. DB를 띄우고 시드한 뒤 다시 시도하세요.'
 		};
@@ -81,8 +102,7 @@ export const actions: Actions = {
 		if (!rg.ok) return failFromGate(rg);
 		const fd = await request.formData();
 		const status = parseLeadStatus(fd.get('status'));
-		if (isSqliteSimulationMode())
-			return fail(403, { error: 'SQLite 상담 상태 변경은 아직 지원하지 않습니다.' });
+		if (isSqliteSimulationMode()) return sqliteLeadStatusAction(locals, fd, params.id ?? '');
 
 		const leadId = parseObjectId(params.id);
 		if (!leadId) {
