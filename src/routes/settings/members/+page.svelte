@@ -61,86 +61,92 @@
 		</p>
 	{/if}
 
-	<form
-		method="POST"
-		action="?/createInvite"
-		class="mt-6 max-w-xl rounded-lg border border-indigo-100 bg-indigo-50/40 p-4 shadow-sm"
-	>
-		<h2 class="text-sm font-semibold text-gray-900">멤버십 초대</h2>
-		<p class="mt-1 text-xs text-gray-500">
-			행정·강사는 이메일, 학부모는 SMS(또는 링크 복사). 원장(academy_admin) 초대는 플랫폼 문의 승인
-			경로를 사용합니다.
+	{#if data.localReadOnly}
+		<p class="mt-6 rounded-md border border-gray-200 bg-gray-50 px-4 py-3 text-sm text-gray-700">
+			SQLite에서는 멤버 조회만 지원합니다. 초대 생성 및 재발송은 사용할 수 없습니다.
 		</p>
-		<div class="mt-3 flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-end">
-			{#if inviteRole === 'parent'}
-				<div class="min-w-[12rem] flex-1">
-					<label for="inv-phone" class="block text-xs font-medium text-gray-600">휴대번호</label>
-					<input
-						id="inv-phone"
-						name="phone"
-						type="tel"
-						autocomplete="tel"
+	{:else}
+		<form
+			method="POST"
+			action="?/createInvite"
+			class="mt-6 max-w-xl rounded-lg border border-indigo-100 bg-indigo-50/40 p-4 shadow-sm"
+		>
+			<h2 class="text-sm font-semibold text-gray-900">멤버십 초대</h2>
+			<p class="mt-1 text-xs text-gray-500">
+				행정·강사는 이메일, 학부모는 SMS(또는 링크 복사). 원장(academy_admin) 초대는 플랫폼 문의
+				승인 경로를 사용합니다.
+			</p>
+			<div class="mt-3 flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-end">
+				{#if inviteRole === 'parent'}
+					<div class="min-w-[12rem] flex-1">
+						<label for="inv-phone" class="block text-xs font-medium text-gray-600">휴대번호</label>
+						<input
+							id="inv-phone"
+							name="phone"
+							type="tel"
+							autocomplete="tel"
+							required
+							class="mt-1 w-full rounded border border-gray-300 px-2 py-1.5 text-sm"
+							placeholder="01012345678"
+						/>
+					</div>
+				{:else}
+					<div class="min-w-[12rem] flex-1">
+						<label for="inv-email" class="block text-xs font-medium text-gray-600">이메일</label>
+						<input
+							id="inv-email"
+							name="email"
+							type="email"
+							autocomplete="email"
+							required
+							class="mt-1 w-full rounded border border-gray-300 px-2 py-1.5 text-sm"
+							placeholder="staff@example.com"
+						/>
+					</div>
+				{/if}
+				<div>
+					<label for="inv-role" class="block text-xs font-medium text-gray-600">역할</label>
+					<select
+						id="inv-role"
+						name="role"
+						class="mt-1 w-full rounded border border-gray-300 px-2 py-1.5 text-sm sm:w-40"
 						required
-						class="mt-1 w-full rounded border border-gray-300 px-2 py-1.5 text-sm"
-						placeholder="01012345678"
-					/>
+						bind:value={inviteRole}
+					>
+						{#each data.inviteRoles as r (r)}
+							<option value={r}>{r}</option>
+						{/each}
+					</select>
 				</div>
-			{:else}
-				<div class="min-w-[12rem] flex-1">
-					<label for="inv-email" class="block text-xs font-medium text-gray-600">이메일</label>
-					<input
-						id="inv-email"
-						name="email"
-						type="email"
-						autocomplete="email"
-						required
-						class="mt-1 w-full rounded border border-gray-300 px-2 py-1.5 text-sm"
-						placeholder="staff@example.com"
-					/>
+				<div class={inviteRole === 'teacher' ? '' : 'opacity-60'}>
+					<label for="inv-teacher" class="block text-xs font-medium text-gray-600"
+						>강사 프로필 (teacher)</label
+					>
+					<select
+						id="inv-teacher"
+						name="linkedTeacherId"
+						class="mt-1 w-full max-w-xs rounded border border-gray-300 px-2 py-1.5 text-sm"
+						disabled={inviteRole !== 'teacher'}
+					>
+						<option value="">나중에 연결</option>
+						{#each data.teacherOptions as opt (opt.id)}
+							<option value={opt.id}
+								>{opt.name}{#if opt.subject}&nbsp;· {opt.subject}{/if}</option
+							>
+						{/each}
+					</select>
 				</div>
-			{/if}
-			<div>
-				<label for="inv-role" class="block text-xs font-medium text-gray-600">역할</label>
-				<select
-					id="inv-role"
-					name="role"
-					class="mt-1 w-full rounded border border-gray-300 px-2 py-1.5 text-sm sm:w-40"
-					required
-					bind:value={inviteRole}
+				<button
+					type="submit"
+					class="rounded bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700"
 				>
-					{#each data.inviteRoles as r (r)}
-						<option value={r}>{r}</option>
-					{/each}
-				</select>
+					초대 생성
+				</button>
 			</div>
-			<div class={inviteRole === 'teacher' ? '' : 'opacity-60'}>
-				<label for="inv-teacher" class="block text-xs font-medium text-gray-600"
-					>강사 프로필 (teacher)</label
-				>
-				<select
-					id="inv-teacher"
-					name="linkedTeacherId"
-					class="mt-1 w-full max-w-xs rounded border border-gray-300 px-2 py-1.5 text-sm"
-					disabled={inviteRole !== 'teacher'}
-				>
-					<option value="">나중에 연결</option>
-					{#each data.teacherOptions as opt (opt.id)}
-						<option value={opt.id}
-							>{opt.name}{#if opt.subject}&nbsp;· {opt.subject}{/if}</option
-						>
-					{/each}
-				</select>
-			</div>
-			<button
-				type="submit"
-				class="rounded bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700"
-			>
-				초대 생성
-			</button>
-		</div>
-	</form>
+		</form>
+	{/if}
 
-	{#if data.inviteRows.length > 0}
+	{#if !data.localReadOnly && data.inviteRows.length > 0}
 		<div class="mt-6 overflow-x-auto rounded-lg border border-indigo-100 bg-white shadow-sm">
 			<table class="min-w-full divide-y divide-gray-200 text-sm">
 				<thead class="bg-indigo-50/80">

@@ -64,6 +64,12 @@ export const handle: Handle = async ({ event, resolve }) => {
 		event.locals.session = bundle.session;
 		await attachAcademyMembership(event);
 		enforceSimulationRoute(event.locals, event.route.id);
+		if (
+			isSqliteSimulationMode() &&
+			event.route.id === '/settings/members' &&
+			!['GET', 'HEAD'].includes(event.request.method)
+		)
+			error(405, 'SQLite 학원 멤버 화면은 조회 전용입니다.');
 		return resolve(event);
 	}
 

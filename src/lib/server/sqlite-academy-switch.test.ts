@@ -282,7 +282,7 @@ describe('SQLite selected academy session', () => {
 				locals: demo,
 				url: new URL('http://localhost/settings/members')
 			} as Parameters<typeof settingsLoad>[0])
-		).toMatchObject({ inviteRoles: ['office', 'teacher', 'parent'] });
+		).toMatchObject({ inviteRoles: [], localReadOnly: true });
 		const teacher = await context(undefined, 'teacher-demo');
 		expect(teacher.simulationAcademyId).toBe('academy-demo');
 		expect((await layout(teacher))?.academySwitcher).toBeNull();

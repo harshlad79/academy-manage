@@ -238,7 +238,7 @@ describe('SQLite academy portal settings', () => {
 		for (const role of ['office', 'teacher', 'parent', 'super_admin'] as const)
 			expect(simulationRouteAllowed('academy-demo', role, '/settings/academy')).toBe(false);
 		expect(simulationRouteAllowed('r22-b', 'academy_admin', '/settings/academy')).toBe(true);
-		expect(simulationRouteAllowed('r22-b', 'academy_admin', '/settings/members')).toBe(false);
+		expect(simulationRouteAllowed('r22-b', 'academy_admin', '/settings/members')).toBe(true);
 		db.exec("DELETE FROM academy_flags WHERE academy_id='r22-b'");
 		expect(snapshot()).toEqual(before);
 	});

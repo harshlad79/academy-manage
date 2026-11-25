@@ -1019,27 +1019,60 @@ export function simulationDeleteEnrollment(
 	}
 }
 
-export function simulationSettingsData() {
-	ensureSimulationSeed();
-	return {
-		academyName: '시뮬레이션 학원',
-		academyStatus: 'active',
-		notice: null as string | null,
-		noticeMessage: null as string | null,
-		inviteRows: [],
-		inviteAcceptOrigin: 'http://localhost:5173',
-		teacherOptions: [{ id: 'teacher-demo', name: '시뮬레이션 강사', subject: '수학' }],
-		rows: [
-			{ userId: 'testuser', role: 'academy_admin', linkedTeacherId: null, linkedTeacherName: null },
-			{
-				userId: 'teacher-demo',
-				role: 'teacher',
-				linkedTeacherId: 'teacher-demo',
-				linkedTeacherName: '시뮬레이션 강사'
-			},
-			{ userId: 'parent-kim', role: 'parent', linkedTeacherId: null, linkedTeacherName: null }
-		]
-	};
+/** Existing member-directory access: selected academy admin, or the previously admitted demo super-admin. */
+export function simulationSettingsData(
+	userId: string,
+	selected: string | null | undefined,
+	expectedRole: SimulationRole
+) {
+	if (!userId || !selected) return null;
+	const db = getDatabase();
+	db.exec('BEGIN');
+	try {
+		const actor = selectedSimulationMembership(userId, selected);
+		if (
+			!actor ||
+			actor.role !== expectedRole ||
+			!(
+				actor.role === 'academy_admin' ||
+				(actor.role === 'super_admin' && actor.academyId === 'academy-demo')
+			)
+		)
+			return null;
+		const rows = db
+			.prepare(
+				`
+   SELECT m.user_id AS userId,m.role,
+    t.id AS linkedTeacherId,t.name AS linkedTeacherName
+   FROM memberships m
+   LEFT JOIN teachers t ON m.role='teacher' AND t.id=m.linked_teacher_id AND t.academy_id=m.academy_id
+   WHERE m.academy_id=? AND m.role IN ('academy_admin','office','parent','super_admin','teacher')
+   ORDER BY m.role,m.user_id
+  `
+			)
+			.all(actor.academyId) as {
+			userId: string;
+			role: SimulationRole;
+			linkedTeacherId: string | null;
+			linkedTeacherName: string | null;
+		}[];
+		const teacherOptions = db
+			.prepare('SELECT id,name,subject FROM teachers WHERE academy_id=? ORDER BY name,id')
+			.all(actor.academyId) as { id: string; name: string; subject: string | null }[];
+		return {
+			academyIdHex: actor.academyId,
+			academyName: actor.academyName,
+			academyStatus: actor.status,
+			notice: null as string | null,
+			noticeMessage: null as string | null,
+			inviteRows: [],
+			inviteAcceptOrigin: '',
+			teacherOptions,
+			rows
+		};
+	} finally {
+		db.exec('ROLLBACK');
+	}
 }
 
 export function simulationAnnouncements() {
