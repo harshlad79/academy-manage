@@ -3967,6 +3967,41 @@ export function simulationMarkInquiryContacted(
 	}
 }
 
+export function simulationRejectInquiry(
+	userId: string,
+	selected: string | null | undefined,
+	expectedRole: SimulationRole,
+	inquiryId: string
+): 'ok' | 'forbidden' | 'invalid' | 'missing' | 'conflict' {
+	if (selected !== 'academy-demo' || expectedRole !== 'super_admin' || !userId) return 'forbidden';
+	if (!isLocalInquiryId(inquiryId)) return 'invalid';
+	const db = getDatabase();
+	db.exec('BEGIN IMMEDIATE');
+	try {
+		const actor = selectedSimulationMembership(userId, selected);
+		if (!actor || actor.role !== 'super_admin') {
+			db.exec('ROLLBACK');
+			return 'forbidden';
+		}
+		const now = new Date().toISOString();
+		const result = db
+			.prepare(
+				"UPDATE academy_inquiries SET status='rejected',processed_by_user_id=?,processed_at=?,updated_at=? WHERE id=? AND status IN ('new','contacted')"
+			)
+			.run(userId, now, now, inquiryId);
+		if (result.changes !== 1) {
+			const exists = db.prepare('SELECT 1 FROM academy_inquiries WHERE id=?').get(inquiryId);
+			db.exec('ROLLBACK');
+			return exists ? 'conflict' : 'missing';
+		}
+		db.exec('COMMIT');
+		return 'ok';
+	} catch (err) {
+		db.exec('ROLLBACK');
+		throw err;
+	}
+}
+
 type LocalInquiryRow = {
 	id: string;
 	academyName: string;
@@ -4011,6 +4046,7 @@ export function simulationInquiriesData(
 		const result = {
 			localReadOnly: true,
 			localMarkContacted: true,
+			localReject: true,
 			statusFilter,
 			statusOptions: ['new', 'contacted', 'trial', 'approved', 'rejected'] as const,
 			inviteAcceptOrigin: null,
@@ -4023,6 +4059,8 @@ export function simulationInquiriesData(
 					{
 						...row,
 						canMarkContacted: row.status === 'new' && isLocalInquiryId(row.id),
+						canReject:
+							(row.status === 'new' || row.status === 'contacted') && isLocalInquiryId(row.id),
 						createdAt,
 						processedAt: validInquiryDate(row.processedAt),
 						trialDays:

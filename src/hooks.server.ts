@@ -72,9 +72,12 @@ export const handle: Handle = async ({ event, resolve }) => {
 			isSqliteSimulationMode() &&
 			event.route.id === '/platform/inquiries' &&
 			!['GET', 'HEAD'].includes(event.request.method) &&
-			!(event.request.method === 'POST' && event.url.search === '?/markContacted')
+			!(
+				event.request.method === 'POST' &&
+				['?/markContacted', '?/reject'].includes(event.url.search)
+			)
 		)
-			error(405, 'SQLite 학원 등록 문의는 조회와 연락 완료 표시만 지원합니다.');
+			error(405, 'SQLite 학원 등록 문의는 조회, 연락 완료 표시와 거절만 지원합니다.');
 		if (
 			isSqliteSimulationMode() &&
 			event.route.id === '/settings/members' &&

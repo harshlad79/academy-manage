@@ -55,8 +55,8 @@
 			>/academy-inquiry</a
 		>) 접수 건을 검토합니다.
 		{#if data.localReadOnly}
-			SQLite에서는 조회, 상태 필터와 신규 문의의 연락 완료 표시만 지원합니다. 승인·거절·초대는
-			지원하지 않습니다.
+			SQLite에서는 조회, 상태 필터, 신규 문의의 연락 완료 표시와 신규·연락 완료 문의의 거절만
+			지원합니다. 승인·초대는 지원하지 않습니다.
 		{:else}
 			체험 승인 시 원장 <span class="font-medium">academy_admin</span> 이메일 초대가 생성되며, trial 기간에는
 			외부 메일이 차단되므로 수락 링크를 복사해 전달하세요.
@@ -157,8 +157,19 @@
 									</form>
 								{/if}
 								{#if data.localReadOnly}
-									{#if !row.canMarkContacted}<span class="text-xs text-gray-500">조회 전용</span
-										>{/if}
+									{#if data.localReject && row.canReject}
+										<form method="POST" action="?/reject" class="inline">
+											<input type="hidden" name="inquiryId" value={row.id} />
+											<button
+												type="submit"
+												class="text-sm font-medium text-red-600 hover:text-red-800"
+											>
+												거절
+											</button>
+										</form>
+									{:else if !row.canMarkContacted}
+										<span class="text-xs text-gray-500">조회 전용</span>
+									{/if}
 								{:else}
 									{#if row.status === 'new' || row.status === 'contacted'}
 										<form
