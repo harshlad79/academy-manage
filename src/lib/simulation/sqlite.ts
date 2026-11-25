@@ -10,6 +10,10 @@ import {
 } from '$lib/server/attendance-audit';
 import type { AttendanceStatus } from '$lib/server/models/attendance';
 import {
+	defaultInviteExpiresAt,
+	validateInviteChannelFields
+} from '$lib/server/models/academy-invite';
+import {
 	suggestDepositMatches,
 	type DepositMatchSuggestion,
 	type InvoiceLineForMatching
@@ -74,6 +78,23 @@ function getDatabase(): DatabaseSync {
 			academy_id TEXT NOT NULL REFERENCES academies(id),
 			name TEXT NOT NULL,
 			subject TEXT
+		);
+		CREATE TABLE IF NOT EXISTS local_academy_invites (
+			id TEXT PRIMARY KEY,
+			academy_id TEXT NOT NULL REFERENCES academies(id),
+			email TEXT,
+			phone TEXT,
+			role TEXT NOT NULL CHECK(role IN ('office','teacher','parent')),
+			linked_teacher_id TEXT,
+			created_by_user_id TEXT NOT NULL,
+			created_at TEXT NOT NULL,
+			expires_at TEXT NOT NULL,
+			status TEXT NOT NULL CHECK(status='local_only'),
+			UNIQUE(academy_id,email),
+			UNIQUE(academy_id,phone),
+			CHECK ((role='parent' AND phone IS NOT NULL AND email IS NULL) OR
+				(role IN ('office','teacher') AND email IS NOT NULL AND phone IS NULL)),
+			CHECK (role='teacher' OR linked_teacher_id IS NULL)
 		);
 		CREATE TABLE IF NOT EXISTS students (
 			id TEXT PRIMARY KEY,
@@ -1019,6 +1040,131 @@ export function simulationDeleteEnrollment(
 	}
 }
 
+type LocalInviteRole = 'office' | 'teacher' | 'parent';
+export type LocalInviteRow = {
+	id: string;
+	email: string | null;
+	phone: string | null;
+	role: LocalInviteRole;
+	linkedTeacherId: string | null;
+	linkedTeacherName: string | null;
+	createdAt: string;
+	expiresAt: string;
+	status: 'local_only';
+	expired: boolean;
+};
+
+/** Form context only, not an authorization credential. Membership is rechecked inside the write. */
+function localInviteScope(actor: SimulationMembership): string {
+	return createHash('sha256')
+		.update(JSON.stringify(['local-invite', actor.id, actor.academyId, actor.role]))
+		.digest('hex');
+}
+
+function readLocalInvites(db: DatabaseSync, academyId: string): LocalInviteRow[] {
+	const rows = db
+		.prepare(
+			"SELECT i.id,i.email,i.phone,i.role,t.id AS linkedTeacherId,t.name AS linkedTeacherName,i.created_at AS createdAt,i.expires_at AS expiresAt,i.status FROM local_academy_invites i LEFT JOIN teachers t ON i.role='teacher' AND t.id=i.linked_teacher_id AND t.academy_id=i.academy_id WHERE i.academy_id=? AND i.status='local_only' AND i.role IN ('office','teacher','parent') ORDER BY i.created_at DESC,i.id"
+		)
+		.all(academyId) as Omit<LocalInviteRow, 'expired'>[];
+	return rows.map((row) => ({
+		...row,
+		expired: !Number.isFinite(Date.parse(row.expiresAt)) || Date.parse(row.expiresAt) <= Date.now()
+	}));
+}
+
+/** Persist local-only metadata; no acceptance credential, account mutation or delivery. */
+export function simulationCreateLocalInvite(
+	userId: string,
+	selected: string | null | undefined,
+	expectedRole: SimulationRole,
+	formData: FormData
+): 'ok' | 'forbidden' | 'invalid' | 'conflict' {
+	const db = getDatabase();
+	db.exec('BEGIN IMMEDIATE');
+	try {
+		const create = () => {
+			const actor = userId && selected ? selectedSimulationMembership(userId, selected) : null;
+			if (!actor || actor.role !== 'academy_admin' || expectedRole !== actor.role)
+				return 'forbidden' as const;
+			const fields = new Map<string, string>();
+			for (const [key, value] of formData) {
+				if (
+					!['role', 'email', 'phone', 'linkedTeacherId', 'inviteScope'].includes(key) ||
+					fields.has(key) ||
+					typeof value !== 'string' ||
+					[...value].some((ch) => ch.charCodeAt(0) < 32 || ch.charCodeAt(0) === 127)
+				)
+					return 'invalid' as const;
+				fields.set(key, value);
+			}
+			const scope = fields.get('inviteScope') ?? '';
+			const role = fields.get('role')?.trim();
+			if (
+				!/^[a-f0-9]{64}$/.test(scope) ||
+				(role !== 'office' && role !== 'teacher' && role !== 'parent')
+			)
+				return 'invalid' as const;
+			if (scope !== localInviteScope(actor)) return 'conflict' as const;
+			const channel = validateInviteChannelFields(
+				role,
+				fields.get('email') ?? '',
+				fields.get('phone') ?? ''
+			);
+			if (!channel.ok) return 'invalid' as const;
+			const teacherId = fields.get('linkedTeacherId')?.trim() || null;
+			if (
+				teacherId &&
+				(role !== 'teacher' ||
+					!/^[A-Za-z0-9_-]{1,256}$/.test(teacherId) ||
+					!db
+						.prepare('SELECT 1 FROM teachers WHERE academy_id=? AND id=?')
+						.get(actor.academyId, teacherId) ||
+					db
+						.prepare('SELECT 1 FROM memberships WHERE academy_id=? AND linked_teacher_id=?')
+						.get(actor.academyId, teacherId))
+			)
+				return 'invalid' as const;
+			const email = channel.fields.email ?? null;
+			const phone = channel.fields.phone ?? null;
+			const now = new Date();
+			const prior = db
+				.prepare(
+					'SELECT id,expires_at FROM local_academy_invites WHERE academy_id=? AND (email=? OR phone=?)'
+				)
+				.get(actor.academyId, email, phone) as { id: string; expires_at: string } | undefined;
+			if (prior) {
+				const expiry = Date.parse(prior.expires_at);
+				if (!Number.isFinite(expiry) || expiry > now.getTime()) return 'conflict' as const;
+				db.prepare('DELETE FROM local_academy_invites WHERE academy_id=? AND id=?').run(
+					actor.academyId,
+					prior.id
+				);
+			}
+			db.prepare(
+				"INSERT INTO local_academy_invites(id,academy_id,email,phone,role,linked_teacher_id,created_by_user_id,created_at,expires_at,status) VALUES (?,?,?,?,?,?,?,?,?,'local_only')"
+			).run(
+				randomUUID(),
+				actor.academyId,
+				email,
+				phone,
+				role,
+				teacherId,
+				actor.id,
+				now.toISOString(),
+				defaultInviteExpiresAt().toISOString()
+			);
+			return 'ok' as const;
+		};
+		const result = create();
+		db.exec(result === 'ok' ? 'COMMIT' : 'ROLLBACK');
+		return result;
+	} catch (error) {
+		db.exec('ROLLBACK');
+		throw error;
+	}
+}
+
 /** Existing member-directory access: selected academy admin, or the previously admitted demo super-admin. */
 export function simulationSettingsData(
 	userId: string,
@@ -1066,6 +1212,8 @@ export function simulationSettingsData(
 			notice: null as string | null,
 			noticeMessage: null as string | null,
 			inviteRows: [],
+			localInviteRows: readLocalInvites(db, actor.academyId),
+			localInviteScope: actor.role === 'academy_admin' ? localInviteScope(actor) : null,
 			inviteAcceptOrigin: '',
 			teacherOptions,
 			rows

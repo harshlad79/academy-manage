@@ -2,7 +2,7 @@
 	import { resolve } from '$app/paths';
 	import type { PageData } from './$types';
 
-	type FormFlash = { error?: string };
+	type FormFlash = { error?: string; localInviteCreated?: boolean };
 
 	let { data, form }: { data: PageData; form?: FormFlash } = $props();
 
@@ -61,9 +61,16 @@
 		</p>
 	{/if}
 
+	{#if data.localOnly && form?.localInviteCreated}
+		<p
+			class="mt-4 rounded-md border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-900"
+		>
+			로컬 초대가 저장되었습니다. 발송되지 않았으며 수락할 수 없습니다.
+		</p>
+	{/if}
 	{#if data.localReadOnly}
 		<p class="mt-6 rounded-md border border-gray-200 bg-gray-50 px-4 py-3 text-sm text-gray-700">
-			SQLite에서는 멤버 조회만 지원합니다. 초대 생성 및 재발송은 사용할 수 없습니다.
+			이 계정은 로컬 멤버 및 초대 조회만 지원합니다.
 		</p>
 	{:else}
 		<form
@@ -73,9 +80,17 @@
 		>
 			<h2 class="text-sm font-semibold text-gray-900">멤버십 초대</h2>
 			<p class="mt-1 text-xs text-gray-500">
-				행정·강사는 이메일, 학부모는 SMS(또는 링크 복사). 원장(academy_admin) 초대는 플랫폼 문의
-				승인 경로를 사용합니다.
+				{#if data.localOnly}
+					로컬 저장 전용입니다. 행정·강사는 이메일, 학부모는 휴대번호를 입력합니다. 발송, 재발송,
+					수락은 지원하지 않습니다.
+				{:else}
+					행정·강사는 이메일, 학부모는 SMS(또는 링크 복사). 원장(academy_admin) 초대는 플랫폼 문의
+					승인 경로를 사용합니다.
+				{/if}
 			</p>
+			{#if data.localOnly}
+				<input type="hidden" name="inviteScope" value={data.localInviteScope ?? ''} />
+			{/if}
 			<div class="mt-3 flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-end">
 				{#if inviteRole === 'parent'}
 					<div class="min-w-[12rem] flex-1">
@@ -140,13 +155,45 @@
 					type="submit"
 					class="rounded bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700"
 				>
-					초대 생성
+					{data.localOnly ? '로컬 초대 저장' : '초대 생성'}
 				</button>
 			</div>
 		</form>
 	{/if}
 
-	{#if !data.localReadOnly && data.inviteRows.length > 0}
+	{#if data.localOnly && data.localInviteRows.length > 0}
+		<div class="mt-6 overflow-x-auto rounded-lg border border-indigo-100 bg-white shadow-sm">
+			<h2 class="border-b border-gray-100 bg-gray-50 px-4 py-2 text-sm font-semibold text-gray-900">
+				로컬 초대
+			</h2>
+			<table class="min-w-full divide-y divide-gray-200 text-sm">
+				<thead class="bg-indigo-50/80">
+					<tr>
+						<th class="px-4 py-2 text-left">연락처</th>
+						<th class="px-4 py-2 text-left">역할</th>
+						<th class="px-4 py-2 text-left">강사 연결 예정</th>
+						<th class="px-4 py-2 text-left">만료(UTC)</th>
+						<th class="px-4 py-2 text-left">상태</th>
+					</tr>
+				</thead>
+				<tbody class="divide-y divide-gray-100">
+					{#each data.localInviteRows as inv (inv.id)}
+						<tr>
+							<td class="px-4 py-2 text-xs">{inv.phone ?? inv.email ?? '—'}</td>
+							<td class="px-4 py-2">{inv.role}</td>
+							<td class="px-4 py-2 text-xs">{inv.linkedTeacherName ?? '—'}</td>
+							<td class="px-4 py-2 text-xs">{inv.expiresAt}</td>
+							<td class="px-4 py-2 text-xs"
+								>{inv.expired ? '만료 · 미발송' : '로컬 저장 · 미발송'}</td
+							>
+						</tr>
+					{/each}
+				</tbody>
+			</table>
+		</div>
+	{/if}
+
+	{#if !data.localOnly && data.inviteRows.length > 0}
 		<div class="mt-6 overflow-x-auto rounded-lg border border-indigo-100 bg-white shadow-sm">
 			<table class="min-w-full divide-y divide-gray-200 text-sm">
 				<thead class="bg-indigo-50/80">

@@ -49,6 +49,10 @@ function enforceSimulationRoute(locals: App.Locals, route: string | null) {
 		);
 }
 
+function hasAcademyAdminRole(locals: App.Locals): boolean {
+	return locals.academyMembership?.role === 'academy_admin';
+}
+
 export const handle: Handle = async ({ event, resolve }) => {
 	event.locals.user = null;
 	event.locals.session = null;
@@ -67,9 +71,14 @@ export const handle: Handle = async ({ event, resolve }) => {
 		if (
 			isSqliteSimulationMode() &&
 			event.route.id === '/settings/members' &&
-			!['GET', 'HEAD'].includes(event.request.method)
+			!['GET', 'HEAD'].includes(event.request.method) &&
+			!(
+				event.request.method === 'POST' &&
+				event.url.search === '?/createInvite' &&
+				hasAcademyAdminRole(event.locals)
+			)
 		)
-			error(405, 'SQLite 학원 멤버 화면은 조회 전용입니다.');
+			error(405, 'SQLite 학원 멤버 화면은 조회와 로컬 초대 생성만 지원합니다.');
 		return resolve(event);
 	}
 

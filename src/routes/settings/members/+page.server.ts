@@ -8,7 +8,7 @@ import {
 import { ensureAcademySettingsAccess } from '$lib/server/rbac';
 import type { Actions, PageServerLoad } from './$types';
 import { isSqliteSimulationMode } from '$lib/server/simulation-mode';
-import { simulationSettingsData } from '$lib/simulation/sqlite';
+import { simulationSettingsData, simulationCreateLocalInvite } from '$lib/simulation/sqlite';
 
 const SETTINGS_INVITE_ROLES: InviteRole[] = ['office', 'teacher', 'parent'];
 
@@ -23,7 +23,12 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 			member.role
 		);
 		if (!data) error(403, '선택한 학원의 멤버 정보를 이용할 수 없습니다.');
-		return { ...data, inviteRoles: [] as InviteRole[], localReadOnly: true };
+		return {
+			...data,
+			localOnly: true,
+			inviteRoles: data.localInviteScope ? SETTINGS_INVITE_ROLES : [],
+			localReadOnly: !data.localInviteScope
+		};
 	}
 	const academyId = locals.activeAcademyId;
 	if (!academyId) {
@@ -33,17 +38,41 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 	return {
 		...data,
 		localReadOnly: false,
+		localOnly: false,
+		localInviteScope: null,
+		localInviteRows: [],
 		inviteRoles: SETTINGS_INVITE_ROLES
 	};
 };
 
 export const actions: Actions = {
 	createInvite: async ({ request, locals, url }) => {
-		ensureAcademySettingsAccess(locals);
-		if (isSqliteSimulationMode())
-			return fail(403, {
-				error: 'SQLite에서는 멤버 조회만 지원하며 초대 생성은 사용할 수 없습니다.'
-			});
+		const member = ensureAcademySettingsAccess(locals);
+		if (isSqliteSimulationMode()) {
+			if (member.role !== 'academy_admin')
+				return fail(403, { error: '학원 관리자만 로컬 초대를 생성할 수 있습니다.' });
+			let fd: FormData;
+			try {
+				fd = await request.formData();
+			} catch {
+				return fail(400, { error: '잘못된 초대 요청입니다.' });
+			}
+			const result = simulationCreateLocalInvite(
+				locals.user?.id ?? '',
+				locals.simulationAcademyId,
+				member.role,
+				fd
+			);
+			if (result === 'forbidden')
+				return fail(403, { error: '선택한 학원에서 초대를 생성할 권한이 없습니다.' });
+			if (result === 'invalid')
+				return fail(400, { error: '초대 역할, 연락처 또는 강사 연결을 확인하세요.' });
+			if (result === 'conflict')
+				return fail(409, {
+					error: '이미 존재하는 초대이거나 학원 선택이 변경되었습니다. 새로고침 후 확인하세요.'
+				});
+			return { localInviteCreated: true };
+		}
 		const fd = await request.formData();
 		const roleRaw = fd.get('role')?.toString()?.trim() ?? '';
 		if (!SETTINGS_INVITE_ROLES.includes(roleRaw as InviteRole)) {
@@ -64,7 +93,7 @@ export const actions: Actions = {
 		ensureAcademySettingsAccess(locals);
 		if (isSqliteSimulationMode())
 			return fail(403, {
-				error: 'SQLite에서는 멤버 조회만 지원하며 초대 재발송은 사용할 수 없습니다.'
+				error: 'SQLite 로컬 초대는 외부 발송 및 재발송을 지원하지 않습니다.'
 			});
 		const academyId = locals.activeAcademyId;
 		if (!academyId) return error(403, '활성 학원이 없습니다.');
