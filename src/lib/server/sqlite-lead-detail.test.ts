@@ -29,6 +29,11 @@ const branch = 'r35-branch';
 const demo = 'academy-demo';
 beforeAll(() => {
 	process.env.SIMULATION_DB_PATH = path;
+	const old = new DatabaseSync(path);
+	old.exec(`PRAGMA foreign_keys=OFF;
+ CREATE TABLE leads(id TEXT PRIMARY KEY,academy_id TEXT NOT NULL REFERENCES academies(id),student_name TEXT NOT NULL,guardian_name TEXT NOT NULL,phone TEXT NOT NULL,memo TEXT,source TEXT NOT NULL,status TEXT NOT NULL,student_id TEXT,created_at TEXT NOT NULL,converted_at TEXT,enrolled_at TEXT);
+ INSERT INTO leads VALUES ('r40-legacy','academy-demo','Legacy','Guardian','01000000050',NULL,'staff','closed',NULL,'2026-10-01T00:00:00Z',NULL,NULL);`);
+	old.close();
 	ensureSimulationSeed();
 	db = new DatabaseSync(path);
 	db.exec(`
@@ -232,7 +237,7 @@ describe('R36 persisted lead detail and ordinary status changes', () => {
 			{ studentId: 'r35-foreign-student' },
 			{ academyId: demo },
 			{ userId: 'r35-admin' },
-			{ closeReason: 'unsupported' },
+			{ closeReason: 'x'.repeat(201) },
 			{ memo: 'changed' }
 		] as Record<string, string>[]) {
 			expect(
@@ -317,5 +322,202 @@ describe('R36 persisted lead detail and ordinary status changes', () => {
 		}
 		expect(snapshot()).toEqual(before);
 		expect(await read(actor, 'r35-local-wait')).toMatchObject({ lead: { status: 'waitlisted' } });
+	});
+});
+
+describe('R40 scoped closure reason', () => {
+	it('migrates a legacy closed Lead without fabricating a reason', async () => {
+		const actor = await context(demo, 'r35-admin');
+		expect(db.prepare('PRAGMA table_info(leads)').all()).toEqual(
+			expect.arrayContaining([expect.objectContaining({ name: 'close_reason', notnull: 0 })])
+		);
+		expect(await read(actor, 'r40-legacy')).toMatchObject({
+			lead: { status: 'closed', closeReason: null }
+		});
+	});
+	it('closes with a trimmed reason, projects it only in the selected academy, and clears it on reopen or reasonless closure', async () => {
+		const actor = await context();
+		const id = 'r35-local-wait';
+		const before = snapshot();
+		const scope = await formScope(actor, id);
+		expect(
+			await change(actor, id, {
+				status: 'closed',
+				statusScope: scope,
+				closeReason: '  Fixture withdrawal  '
+			})
+		).toMatchObject({ success: true });
+		expect(await read(actor, id)).toMatchObject({
+			lead: { status: 'closed', closeReason: 'Fixture withdrawal' }
+		});
+		expect(await list(actor, 'closed')).toMatchObject({
+			leads: expect.arrayContaining([
+				expect.objectContaining({ id, closeReason: 'Fixture withdrawal' })
+			])
+		});
+		const after = snapshot();
+		expect(after.leads).toEqual(
+			before.leads.map((row) =>
+				(row as Record<string, unknown>).id === id
+					? { ...row, status: 'closed', close_reason: 'Fixture withdrawal' }
+					: row
+			)
+		);
+		expect({ ...after, leads: before.leads }).toEqual(before);
+		const admin = await context(demo, 'r35-admin');
+		expect(JSON.stringify(await list(admin))).not.toContain('Fixture withdrawal');
+		await expect(read(admin, id)).rejects.toMatchObject({ status: 404 });
+		const stale = await formScope(actor, id);
+		const l = (await list(actor)) as unknown as { statusForms: Record<string, string> };
+		expect(
+			await change(
+				actor,
+				id,
+				{ status: 'closed', statusScope: l.statusForms[id]!, closeReason: 'Duplicate' },
+				true
+			)
+		).toMatchObject({ success: true });
+		expect(await read(actor, id)).toMatchObject({ lead: { closeReason: 'Duplicate' } });
+		const changed = snapshot();
+		expect(
+			await change(actor, id, { status: 'closed', statusScope: stale, closeReason: 'Old reason' })
+		).toMatchObject({ status: 409 });
+		expect(snapshot()).toEqual(changed);
+		expect(
+			await change(actor, id, {
+				status: 'contacted',
+				statusScope: await formScope(actor, id),
+				closeReason: 'Duplicate'
+			})
+		).toMatchObject({ success: true });
+		expect(await read(actor, id)).toMatchObject({
+			lead: { status: 'contacted', closeReason: null }
+		});
+		expect(
+			await change(actor, id, { status: 'closed', statusScope: await formScope(actor, id) })
+		).toMatchObject({ success: true });
+		expect(await read(actor, id)).toMatchObject({ lead: { status: 'closed', closeReason: null } });
+		expect(
+			await change(
+				admin,
+				'r35-foreign',
+				{
+					status: 'closed',
+					statusScope: await formScope(admin, 'r35-foreign'),
+					closeReason: 'x'.repeat(200)
+				},
+				true
+			)
+		).toMatchObject({ success: true });
+		expect(await read(admin, 'r35-foreign')).toMatchObject({
+			lead: { closeReason: 'x'.repeat(200) }
+		});
+	});
+	it('rejects malformed, forged, cross-tenant, revoked and historical writes without effects', async () => {
+		const actor = await context();
+		const id = 'r35-local';
+		const scope = await formScope(actor, id);
+		const before = snapshot();
+		for (const patch of [
+			{ closeReason: 'x'.repeat(201) },
+			{ closeReason: 'bad\u0000reason' },
+			{ academyId: demo },
+			{ studentId: 'forged' },
+			{ memo: 'forged' }
+		] as Record<string, string>[]) {
+			expect(
+				await change(actor, id, {
+					status: 'closed',
+					statusScope: scope,
+					closeReason: 'Fixture',
+					...patch
+				})
+			).toMatchObject({ status: 400 });
+		}
+		const dup = new FormData();
+		dup.append('status', 'closed');
+		dup.append('statusScope', scope);
+		dup.append('closeReason', 'one');
+		dup.append('closeReason', 'two');
+		expect(await change(actor, id, dup)).toMatchObject({ status: 400 });
+		dup.delete('closeReason');
+		dup.append('closeReason', new Blob(['fixture']), 'fixture.txt');
+		expect(await change(actor, id, dup)).toMatchObject({ status: 400 });
+		expect(
+			await change(actor, 'r35-foreign', {
+				status: 'closed',
+				statusScope: scope,
+				closeReason: 'Fixture'
+			})
+		).toMatchObject({ status: 404 });
+		const switched = await context(demo);
+		expect(
+			await change(
+				switched,
+				'r35-foreign',
+				{ status: 'closed', statusScope: scope, closeReason: 'Fixture' },
+				true
+			)
+		).toMatchObject({ status: 409 });
+		for (const linked of ['r35-local-linked', 'r36-linked-ordinary']) {
+			expect(
+				await change(actor, linked, {
+					status: 'closed',
+					statusScope: dummy,
+					closeReason: 'Fixture'
+				})
+			).toMatchObject({ status: 409 });
+		}
+		expect(
+			await change(actor, 'r35-corrupt', {
+				status: 'closed',
+				statusScope: dummy,
+				closeReason: 'Fixture'
+			})
+		).toMatchObject({ status: 404 });
+		const revoked = await context();
+		db.exec(
+			"UPDATE memberships SET role='teacher' WHERE user_id='testuser' AND academy_id='r35-branch'"
+		);
+		try {
+			expect(
+				await change(revoked, id, { status: 'closed', statusScope: scope, closeReason: 'Fixture' })
+			).toMatchObject({ status: 403 });
+			await expect(read(revoked, id)).rejects.toMatchObject({ status: 403 });
+		} finally {
+			db.exec(
+				"UPDATE memberships SET role='office' WHERE user_id='testuser' AND academy_id='r35-branch'"
+			);
+		}
+		expect(snapshot()).toEqual(before);
+	});
+	it('protects orphaned historical timestamps and rolls back status and reason together', async () => {
+		const actor = await context();
+		const id = 'r35-local';
+		db.exec("UPDATE leads SET converted_at='2026-10-01T00:00:00Z' WHERE id='r35-local'");
+		try {
+			expect(await read(actor, id)).toMatchObject({ statusScope: null });
+			const before = snapshot();
+			expect(
+				await change(actor, id, { status: 'closed', statusScope: dummy, closeReason: 'Fixture' })
+			).toMatchObject({ status: 409 });
+			expect(snapshot()).toEqual(before);
+		} finally {
+			db.exec("UPDATE leads SET converted_at=NULL WHERE id='r35-local'");
+		}
+		const scope = await formScope(actor, id);
+		const before = snapshot();
+		db.exec(
+			"CREATE TRIGGER r40_abort BEFORE UPDATE ON leads WHEN NEW.id='r35-local' BEGIN SELECT RAISE(ABORT,'fixture failure'); END"
+		);
+		try {
+			expect(
+				await change(actor, id, { status: 'closed', statusScope: scope, closeReason: 'Fixture' })
+			).toMatchObject({ status: 503 });
+			expect(snapshot()).toEqual(before);
+		} finally {
+			db.exec('DROP TRIGGER r40_abort');
+		}
+		expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
 	});
 });

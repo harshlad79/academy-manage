@@ -186,7 +186,8 @@ function getDatabase(): DatabaseSync {
 			student_id TEXT,
 			created_at TEXT NOT NULL,
 			converted_at TEXT,
-			enrolled_at TEXT
+			enrolled_at TEXT,
+			close_reason TEXT
 		);
 		CREATE TABLE IF NOT EXISTS deposits (
 			id TEXT PRIMARY KEY,
@@ -246,6 +247,13 @@ function getDatabase(): DatabaseSync {
 			.some((column) => column.name === 'enrolled_at')
 	)
 		database.exec('ALTER TABLE leads ADD COLUMN enrolled_at TEXT');
+	if (
+		!database
+			.prepare('PRAGMA table_info(leads)')
+			.all()
+			.some((column) => column.name === 'close_reason')
+	)
+		database.exec('ALTER TABLE leads ADD COLUMN close_reason TEXT');
 	return database;
 }
 
@@ -1626,6 +1634,7 @@ type SimulationLeadRow = {
 	guardianName: string;
 	phone: string;
 	memo: string | null;
+	closeReason: string | null;
 	source: 'web' | 'staff';
 	status: 'new' | 'contacted' | 'waitlisted' | 'converted' | 'closed';
 	studentIdHex: string | null;
@@ -1655,7 +1664,7 @@ type ScopedLeadRow = Omit<SimulationLeadRow, 'enrollmentDateUnknown'> & {
 
 const scopedLeadSelect = `
 	SELECT l.id, l.student_name AS studentName, l.guardian_name AS guardianName,
-	l.phone, l.memo, l.source, l.status, s.id AS studentIdHex,
+	l.phone, l.memo, l.close_reason AS closeReason, l.source, l.status, s.id AS studentIdHex,
 	l.student_id AS linkedStudentId, l.converted_at AS convertedAt, l.enrolled_at AS enrolledAt, l.created_at AS createdAt,
 	EXISTS(SELECT 1 FROM enrollments e WHERE e.academy_id=l.academy_id AND e.student_id=s.id) AS hasEnrollment
 	FROM leads l LEFT JOIN students s ON s.id=l.student_id AND s.academy_id=l.academy_id
@@ -1690,6 +1699,13 @@ function publicLead(row: ScopedLeadRow): SimulationLeadRow {
 			: null;
 	return {
 		...lead,
+		closeReason:
+			readableLead(row) &&
+			lead.status === 'closed' &&
+			lead.closeReason &&
+			validLeadText(lead.closeReason, 200, false)
+				? lead.closeReason
+				: null,
 		enrolledAt,
 		enrollmentDateUnknown:
 			converted &&
@@ -1700,11 +1716,25 @@ function publicLead(row: ScopedLeadRow): SimulationLeadRow {
 
 /** Snapshot guard, not a credential: actual membership is always checked separately. */
 function leadStatusScope(actor: SimulationMembership, row: ScopedLeadRow): string | null {
-	if (!readableLead(row) || !ordinaryLeadStatus(row.status) || row.linkedStudentId !== null)
+	if (
+		!readableLead(row) ||
+		!ordinaryLeadStatus(row.status) ||
+		row.linkedStudentId !== null ||
+		row.convertedAt !== null ||
+		row.enrolledAt !== null
+	)
 		return null;
 	return createHash('sha256')
 		.update(
-			JSON.stringify([actor.id, actor.academyId, actor.role, row.id, row.status, row.createdAt])
+			JSON.stringify([
+				actor.id,
+				actor.academyId,
+				actor.role,
+				row.id,
+				row.status,
+				row.createdAt,
+				row.closeReason
+			])
 		)
 		.digest('hex');
 }
@@ -1888,7 +1918,8 @@ export function simulationUpdateLeadStatus(
 	selected: string | null | undefined,
 	id: string,
 	status: string,
-	scope: string
+	scope: string,
+	closeReason: string
 ): 'ok' | 'forbidden' | 'invalid' | 'missing' | 'conflict' {
 	const db = getDatabase();
 	db.exec('BEGIN IMMEDIATE');
@@ -1898,7 +1929,12 @@ export function simulationUpdateLeadStatus(
 			db.exec('ROLLBACK');
 			return 'forbidden';
 		}
-		if (!ordinaryLeadStatus(status) || !/^[a-f0-9]{64}$/.test(scope) || !validScopedLeadId(id)) {
+		if (
+			!ordinaryLeadStatus(status) ||
+			!/^[a-f0-9]{64}$/.test(scope) ||
+			!validScopedLeadId(id) ||
+			!validLeadText(closeReason, 200, false)
+		) {
 			db.exec('ROLLBACK');
 			return 'invalid';
 		}
@@ -1913,9 +1949,16 @@ export function simulationUpdateLeadStatus(
 		}
 		const result = db
 			.prepare(
-				'UPDATE leads SET status=? WHERE academy_id=? AND id=? AND status=? AND student_id IS NULL'
+				'UPDATE leads SET status=?, close_reason=? WHERE academy_id=? AND id=? AND status=? AND close_reason IS ? AND student_id IS NULL AND converted_at IS NULL AND enrolled_at IS NULL'
 			)
-			.run(status, actor.academyId, id, row.status);
+			.run(
+				status,
+				status === 'closed' ? closeReason || null : null,
+				actor.academyId,
+				id,
+				row.status,
+				row.closeReason
+			);
 		if (result.changes !== 1) {
 			db.exec('ROLLBACK');
 			return 'conflict';

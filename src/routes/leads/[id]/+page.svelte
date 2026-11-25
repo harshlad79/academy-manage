@@ -30,8 +30,8 @@
 	<h1 class="text-2xl font-semibold text-gray-900">상담·대기 상세</h1>
 	<p class="mt-1 text-sm text-gray-600">
 		{#if data.localStatusOnly}
-			선택한 학원의 상담 상세, 일반 상태 변경, 학생 전환 및 첫 수강 등록 일시를 지원합니다. 종료
-			사유는 아직 지원하지 않습니다.
+			선택한 학원의 상담 상세, 일반 상태 변경, 종료 사유, 학생 전환 및 첫 수강 등록 일시를
+			지원합니다.
 		{:else}
 			학원 스코프 내에서만 조회·수정됩니다. 상태 변경과 학생 전환은 이 화면에서 수행합니다.
 		{/if}
@@ -129,6 +129,12 @@
 							{data.lead.memo}
 						</p>
 					{/if}
+					{#if data.localStatusOnly && data.lead.status === 'closed' && 'closeReason' in data.lead && data.lead.closeReason}
+						<p class="mt-2 text-sm text-gray-700">
+							<span class="font-medium">종료 사유:</span>
+							{data.lead.closeReason}
+						</p>
+					{/if}
 					{#if data.lead.studentIdHex}
 						<p class="mt-3 text-sm">
 							<span class="font-medium text-gray-800">연결된 학생:</span>
@@ -166,20 +172,21 @@
 								{/each}
 							</select>
 						</div>
-						{#if !data.localStatusOnly}
-							<div class="flex-1">
-								<label for="closeReason" class="block text-xs font-medium text-gray-600">
-									종료 사유 (선택)
-								</label>
-								<input
-									id="closeReason"
-									name="closeReason"
-									maxlength="200"
-									class="mt-1 w-full rounded-md border border-gray-300 px-3 py-2 text-sm shadow-sm focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500"
-									placeholder="종료 시에만 사용됩니다."
-								/>
-							</div>
-						{/if}
+						<div class="flex-1">
+							<label for="closeReason" class="block text-xs font-medium text-gray-600">
+								종료 사유 (선택)
+							</label>
+							<input
+								id="closeReason"
+								name="closeReason"
+								maxlength="200"
+								value={data.localStatusOnly && 'closeReason' in data.lead
+									? (data.lead.closeReason ?? '')
+									: undefined}
+								class="mt-1 w-full rounded-md border border-gray-300 px-3 py-2 text-sm shadow-sm focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500"
+								placeholder="종료 시에만 사용됩니다."
+							/>
+						</div>
 						<button
 							type="submit"
 							class="rounded-md bg-gray-900 px-4 py-2 text-sm font-medium text-white hover:bg-gray-800"

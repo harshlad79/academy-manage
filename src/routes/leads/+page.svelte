@@ -247,6 +247,9 @@
 										row.status
 									)}">{STATUS_LABEL[row.status]}</span
 								>
+								{#if data.localRegistrationOnly && row.status === 'closed' && 'closeReason' in row && row.closeReason}
+									<p class="mt-1 text-xs text-gray-700">종료 사유: {row.closeReason}</p>
+								{/if}
 								{#if row.convertedAt}
 									<p class="mt-1 text-[11px] text-gray-500">
 										전환 {formatDateTime(row.convertedAt)}
@@ -317,6 +320,14 @@
 													<option value={s} selected={row.status === s}>{STATUS_LABEL[s]}</option>
 												{/each}
 											</select>
+											<input
+												name="closeReason"
+												aria-label="종료 사유 (선택)"
+												placeholder="종료 사유 (선택)"
+												maxlength="200"
+												value={'closeReason' in row ? (row.closeReason ?? '') : ''}
+												class="rounded border border-gray-300 px-2 py-1 text-xs"
+											/>
 											<button
 												type="submit"
 												class="text-xs font-medium text-gray-700 hover:text-gray-900"

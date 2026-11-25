@@ -6,13 +6,16 @@ export function sqliteLeadStatusAction(locals: App.Locals, fd: FormData, routeId
 	if (
 		!validDirectoryFields(
 			fd,
-			routeId === undefined ? ['leadId', 'status', 'statusScope'] : ['status', 'statusScope']
+			routeId === undefined
+				? ['leadId', 'status', 'statusScope', 'closeReason']
+				: ['status', 'statusScope', 'closeReason']
 		)
 	)
 		return fail(400, { error: '허용하지 않는 상담 상태 변경 항목입니다.' });
 	const id = routeId ?? fd.get('leadId');
 	const status = fd.get('status');
 	const scope = fd.get('statusScope');
+	const closeReason = fd.get('closeReason');
 	if (typeof id !== 'string' || typeof status !== 'string' || typeof scope !== 'string')
 		return fail(400, { error: '잘못된 상담 상태 변경 요청입니다.' });
 	try {
@@ -21,7 +24,8 @@ export function sqliteLeadStatusAction(locals: App.Locals, fd: FormData, routeId
 			locals.simulationAcademyId,
 			id,
 			status,
-			scope
+			scope,
+			typeof closeReason === 'string' ? closeReason.trim() : ''
 		);
 		if (result === 'ok') return { success: true as const };
 		if (result === 'forbidden') return fail(403, { error: '상담 상태 변경 권한이 없습니다.' });
