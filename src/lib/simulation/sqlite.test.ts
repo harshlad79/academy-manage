@@ -20,8 +20,18 @@ test('conversion returns the existing student on retry', () => {
 	const lead = sim
 		.simulationLeads('testuser', 'academy-demo')!
 		.leads.find((l) => l.studentName === 'Retry')!;
-	const id = sim.simulationConvertLead(lead.id);
-	expect(sim.simulationConvertLead(lead.id)).toBe(id);
+	const scope = sim.simulationLeadDetail('testuser', 'academy-demo', lead.id);
+	if (scope.status !== 'ok' || !scope.conversionScope) throw Error('missing conversion form');
+	const result = sim.simulationConvertLead(
+		'testuser',
+		'academy-demo',
+		lead.id,
+		scope.conversionScope
+	);
+	expect(result).toMatchObject({ status: 'ok', studentId: expect.any(String) });
+	expect(
+		sim.simulationConvertLead('testuser', 'academy-demo', lead.id, scope.conversionScope)
+	).toEqual(result);
 });
 test('portal does not disclose announcements without a targeted source', () => {
 	sim.simulationCreateAnnouncement('Published', 'Body', 'testuser');

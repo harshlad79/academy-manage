@@ -184,7 +184,8 @@ function getDatabase(): DatabaseSync {
 			source TEXT NOT NULL,
 			status TEXT NOT NULL,
 			student_id TEXT,
-			created_at TEXT NOT NULL
+			created_at TEXT NOT NULL,
+			converted_at TEXT
 		);
 		CREATE TABLE IF NOT EXISTS deposits (
 			id TEXT PRIMARY KEY,
@@ -229,6 +230,14 @@ function getDatabase(): DatabaseSync {
 	} catch {
 		/* existing schema */
 	}
+	// Additive migration only: existing conversion timestamps are never fabricated.
+	if (
+		!database
+			.prepare('PRAGMA table_info(leads)')
+			.all()
+			.some((column) => column.name === 'converted_at')
+	)
+		database.exec('ALTER TABLE leads ADD COLUMN converted_at TEXT');
 	return database;
 }
 
@@ -1616,7 +1625,7 @@ type ScopedLeadRow = SimulationLeadRow & { linkedStudentId: string | null };
 const scopedLeadSelect = `
 	SELECT l.id, l.student_name AS studentName, l.guardian_name AS guardianName,
 	l.phone, l.memo, l.source, l.status, s.id AS studentIdHex,
-	l.student_id AS linkedStudentId, NULL AS convertedAt, NULL AS enrolledAt, l.created_at AS createdAt
+	l.student_id AS linkedStudentId, l.converted_at AS convertedAt, NULL AS enrolledAt, l.created_at AS createdAt
 	FROM leads l LEFT JOIN students s ON s.id=l.student_id AND s.academy_id=l.academy_id
 	WHERE l.academy_id=?`;
 
@@ -1674,7 +1683,8 @@ export function simulationLeadDetail(
 		return {
 			status: 'ok' as const,
 			lead: publicLead(row),
-			statusScope: leadStatusScope(actor, row)
+			statusScope: leadStatusScope(actor, row),
+			conversionScope: leadConversionScope(actor, row)
 		};
 	} finally {
 		db.exec('ROLLBACK');
@@ -1701,6 +1711,9 @@ export function simulationLeads(
 			academyId: actor.academyId,
 			leads: rows.map(publicLead),
 			statusForms: Object.fromEntries(rows.map((row) => [row.id, leadStatusScope(actor, row)])),
+			conversionForms: Object.fromEntries(
+				rows.map((row) => [row.id, leadConversionScope(actor, row)])
+			),
 			detailIds: rows.filter(readableLead).map((row) => row.id)
 		};
 	} finally {
@@ -1813,30 +1826,112 @@ export function simulationUpdateLeadStatus(
 	}
 }
 
-export function simulationConvertLead(id: string): string | null {
-	ensureSimulationSeed();
-	const db = getDatabase();
-	const lead = db
-		.prepare(
-			'SELECT student_name AS name, student_id AS studentId FROM leads WHERE academy_id = ? AND id = ?'
+const CONVERTIBLE_LEAD_STATUSES = ['new', 'contacted', 'waitlisted'] as const;
+
+function validConversionFields(row: ScopedLeadRow) {
+	return (
+		validLeadText(row.studentName, 120, true) &&
+		validLeadText(row.guardianName, 120, true) &&
+		/^010[0-9]{8}$/.test(row.phone) &&
+		(row.source === 'web' || row.source === 'staff')
+	);
+}
+
+/** Snapshot guard for the fields copied to the Student, not an authorization credential. */
+function leadConversionDigest(actor: SimulationMembership, row: ScopedLeadRow, status: string) {
+	return createHash('sha256')
+		.update(
+			JSON.stringify([
+				'lead-conversion',
+				actor.id,
+				actor.academyId,
+				actor.role,
+				row.id,
+				status,
+				row.createdAt,
+				row.studentName,
+				row.guardianName,
+				row.phone,
+				row.source
+			])
 		)
-		.get('academy-demo', id) as { name: string; studentId: string | null } | undefined;
-	if (!lead) return null;
-	if (lead.studentId) return lead.studentId;
-	const studentId = `student-${randomUUID()}`;
-	db.prepare('INSERT INTO students (id, academy_id, name, grade) VALUES (?, ?, ?, ?)').run(
-		studentId,
-		'academy-demo',
-		lead.name,
-		null
-	);
-	db.prepare('UPDATE leads SET status = ?, student_id = ? WHERE academy_id = ? AND id = ?').run(
-		'converted',
-		studentId,
-		'academy-demo',
-		id
-	);
-	return studentId;
+		.digest('hex');
+}
+
+function leadConversionScope(actor: SimulationMembership, row: ScopedLeadRow): string | null {
+	if (
+		!readableLead(row) ||
+		row.linkedStudentId !== null ||
+		row.convertedAt !== null ||
+		!CONVERTIBLE_LEAD_STATUSES.some((status) => status === row.status) ||
+		!validConversionFields(row)
+	)
+		return null;
+	return leadConversionDigest(actor, row, row.status);
+}
+
+export function simulationConvertLead(
+	userId: string,
+	selected: string | null | undefined,
+	id: string,
+	scope: string
+):
+	| { status: 'ok'; studentId: string }
+	| { status: 'forbidden' | 'invalid' | 'missing' | 'conflict' } {
+	const db = getDatabase();
+	db.exec('BEGIN IMMEDIATE');
+	try {
+		const actor = selectedLeadStaff(userId, selected);
+		if (!actor) {
+			db.exec('ROLLBACK');
+			return { status: 'forbidden' };
+		}
+		if (!validScopedLeadId(id) || !/^[a-f0-9]{64}$/.test(scope)) {
+			db.exec('ROLLBACK');
+			return { status: 'invalid' };
+		}
+		const row = scopedLead(db, actor.academyId, id);
+		if (!row || !readableLead(row)) {
+			db.exec('ROLLBACK');
+			return { status: 'missing' };
+		}
+		// A completed, valid same-tenant conversion may answer a retry without any write.
+		// The old status is not retained; matching an eligible prior snapshot only authorizes
+		// this read-only result, never another conversion or alteration of historical records.
+		if (
+			row.status === 'converted' &&
+			row.studentIdHex &&
+			row.convertedAt &&
+			Number.isFinite(Date.parse(row.convertedAt)) &&
+			validConversionFields(row) &&
+			CONVERTIBLE_LEAD_STATUSES.some((status) => leadConversionDigest(actor, row, status) === scope)
+		) {
+			db.exec('ROLLBACK');
+			return { status: 'ok', studentId: row.studentIdHex };
+		}
+		if (leadConversionScope(actor, row) !== scope) {
+			db.exec('ROLLBACK');
+			return { status: 'conflict' };
+		}
+		const studentId = `student-${randomUUID()}`;
+		db.prepare(
+			'INSERT INTO students(id,academy_id,name,guardian_name,guardian_phone) VALUES (?,?,?,?,?)'
+		).run(studentId, actor.academyId, row.studentName, row.guardianName, row.phone);
+		const updated = db
+			.prepare(
+				'UPDATE leads SET status=?,student_id=?,converted_at=? WHERE academy_id=? AND id=? AND status=? AND student_id IS NULL AND converted_at IS NULL'
+			)
+			.run('converted', studentId, new Date().toISOString(), actor.academyId, id, row.status);
+		if (updated.changes !== 1) {
+			db.exec('ROLLBACK');
+			return { status: 'conflict' };
+		}
+		db.exec('COMMIT');
+		return { status: 'ok', studentId };
+	} catch (error) {
+		db.exec('ROLLBACK');
+		throw error;
+	}
 }
 
 export function simulationPaymentsData(statusFilter = '', academyId = 'academy-demo') {

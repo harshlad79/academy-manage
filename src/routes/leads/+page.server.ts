@@ -16,6 +16,7 @@ import { isSqliteSimulationMode } from '$lib/server/simulation-mode';
 import { validDirectoryFields } from '$lib/server/sqlite-student-scope';
 import { simulationCreateLead, simulationLeads } from '$lib/simulation/sqlite';
 import { sqliteLeadStatusAction } from '$lib/server/sqlite-lead-status';
+import { sqliteLeadConvertAction } from '$lib/server/sqlite-lead-convert';
 
 const MAX_NAME = 120;
 const MAX_MEMO = 500;
@@ -78,6 +79,7 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 			applyUrl: null,
 			localRegistrationOnly: true,
 			statusForms: scoped.statusForms,
+			conversionForms: scoped.conversionForms,
 			detailIds: scoped.detailIds,
 			leads: scoped.leads,
 			dbError: null as string | null
@@ -99,6 +101,7 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 			applyUrl: `${url.origin}/apply?a=${academyIdHex}`,
 			localRegistrationOnly: false,
 			statusForms: {} as Record<string, string | null>,
+			conversionForms: {} as Record<string, string | null>,
 			detailIds: [] as string[],
 			leads: docs.map((d) => ({
 				id: d._id.toString(),
@@ -124,6 +127,7 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 			applyUrl: null as string | null,
 			localRegistrationOnly: false,
 			statusForms: {} as Record<string, string | null>,
+			conversionForms: {} as Record<string, string | null>,
 			detailIds: [] as string[],
 			leads: [] as {
 				id: string;
@@ -242,8 +246,7 @@ export const actions: Actions = {
 		const rg = gateDirectoryAction(locals);
 		if (!rg.ok) return failFromGate(rg);
 		const fd = await request.formData();
-		if (isSqliteSimulationMode())
-			return fail(403, { error: 'SQLite 학생 전환은 아직 지원하지 않습니다.' });
+		if (isSqliteSimulationMode()) return sqliteLeadConvertAction(locals, fd);
 		const leadId = parseLeadId(fd.get('leadId'));
 
 		let academyId: Types.ObjectId;

@@ -14,6 +14,7 @@ import type { Actions, PageServerLoad } from './$types';
 import { isSqliteSimulationMode } from '$lib/server/simulation-mode';
 import { simulationLeadDetail, SIMULATION_ORDINARY_LEAD_STATUSES } from '$lib/simulation/sqlite';
 import { sqliteLeadStatusAction } from '$lib/server/sqlite-lead-status';
+import { sqliteLeadConvertAction } from '$lib/server/sqlite-lead-convert';
 
 function ensureLeadsPageAccess(locals: App.Locals): void {
 	const m = ensureStaffAcademyMember(locals);
@@ -48,6 +49,7 @@ export const load: PageServerLoad = async ({ locals, params }) => {
 			statusOptions: [...SIMULATION_ORDINARY_LEAD_STATUSES] as LeadStatus[],
 			lead: result.lead,
 			statusScope: result.statusScope,
+			conversionScope: result.conversionScope,
 			localStatusOnly: true,
 			dbError: null as string | null
 		};
@@ -69,6 +71,7 @@ export const load: PageServerLoad = async ({ locals, params }) => {
 			statusOptions: [...LEAD_STATUSES],
 			localStatusOnly: false,
 			statusScope: null as string | null,
+			conversionScope: null as string | null,
 			lead: {
 				id: doc!._id.toString(),
 				studentName: doc!.studentName,
@@ -90,6 +93,7 @@ export const load: PageServerLoad = async ({ locals, params }) => {
 			statusOptions: [...LEAD_STATUSES],
 			localStatusOnly: false,
 			statusScope: null as string | null,
+			conversionScope: null as string | null,
 			lead: null as never,
 			dbError: 'MongoDB에 연결할 수 없습니다. DB를 띄우고 시드한 뒤 다시 시도하세요.'
 		};
@@ -141,12 +145,15 @@ export const actions: Actions = {
 		return { success: true as const };
 	},
 
-	convertLead: async ({ locals, params }) => {
+	convertLead: async ({ locals, params, request }) => {
 		const rg = gateDirectoryAction(locals);
 		if (!rg.ok) return failFromGate(rg);
 
-		if (isSqliteSimulationMode())
-			return fail(403, { error: 'SQLite 학생 전환은 아직 지원하지 않습니다.' });
+		if (isSqliteSimulationMode()) {
+			const result = sqliteLeadConvertAction(locals, await request.formData(), params.id ?? '');
+			if ('studentId' in result) redirect(303, `/students/${result.studentId}/edit`);
+			return result;
+		}
 
 		const leadId = parseObjectId(params.id);
 		if (!leadId) {

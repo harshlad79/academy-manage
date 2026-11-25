@@ -30,8 +30,8 @@
 	<h1 class="text-2xl font-semibold text-gray-900">상담·대기 상세</h1>
 	<p class="mt-1 text-sm text-gray-600">
 		{#if data.localStatusOnly}
-			선택한 학원의 상담 상세 및 일반 상태 변경만 지원합니다. 학생 전환과 종료 사유는 아직 지원하지
-			않습니다.
+			선택한 학원의 상담 상세, 일반 상태 변경 및 학생 전환을 지원합니다. 종료 사유와 수강 등록
+			연동은 아직 지원하지 않습니다.
 		{:else}
 			학원 스코프 내에서만 조회·수정됩니다. 상태 변경과 학생 전환은 이 화면에서 수행합니다.
 		{/if}
@@ -191,12 +191,15 @@
 					<p class="text-sm text-gray-600">학생 연결 기록이 있어 상태 변경은 지원하지 않습니다.</p>
 				{/if}
 
-				{#if !data.localStatusOnly && data.lead.status !== 'converted' && data.lead.status !== 'closed'}
+				{#if data.localStatusOnly ? data.conversionScope : data.lead.status !== 'converted' && data.lead.status !== 'closed'}
 					<form
 						method="POST"
 						action="?/convertLead"
 						class="flex items-center justify-between gap-3 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3"
 					>
+						{#if data.localStatusOnly}
+							<input type="hidden" name="conversionScope" value={data.conversionScope} />
+						{/if}
 						<div>
 							<p class="text-sm font-medium text-emerald-900">학생으로 전환</p>
 							<p class="mt-0.5 text-xs text-emerald-900/80">

@@ -60,8 +60,8 @@
 	<h1 class="text-2xl font-semibold text-gray-900">상담·대기</h1>
 	<p class="mt-2 text-sm text-gray-600">
 		{#if data.localRegistrationOnly}
-			SQLite 시뮬레이션에서는 선택한 학원의 상담 직접 등록, 상세 조회 및 일반 상태 변경을
-			지원합니다. 공개 신청과 학생 전환은 아직 지원하지 않습니다.
+			SQLite 시뮬레이션에서는 선택한 학원의 상담 직접 등록, 상세 조회 및 일반 상태 변경을 지원하고
+			학생으로 전환할 수 있습니다. 공개 신청과 수강 등록 연동은 아직 지원하지 않습니다.
 		{:else}
 			학부모 공개 신청(<code class="font-mono text-[11px]">/apply?a=…</code>)과 행정 직접 입력 건을
 			상태별로 관리합니다. 전환 시 학생 문서가 생성되며, 첫 수강 등록 시 수강 등록 일시가
@@ -273,6 +273,28 @@
 										<a
 											class="text-sm font-medium text-indigo-600 hover:text-indigo-800"
 											href={resolve(`/leads/${row.id}`)}>상세 →</a
+										>
+									{/if}
+									{#if data.conversionForms[row.id]}
+										<form method="POST" action="?/convertLead" class="inline" use:enhance>
+											<input type="hidden" name="leadId" value={row.id} />
+											<input
+												type="hidden"
+												name="conversionScope"
+												value={data.conversionForms[row.id]}
+											/>
+											<button
+												type="submit"
+												class="text-sm font-medium text-emerald-700 hover:text-emerald-900"
+												>학생 전환</button
+											>
+										</form>
+									{/if}
+									{#if row.status === 'converted' && row.studentIdHex && data.detailIds.includes(row.id)}
+										<a
+											href={resolve(`/students/${row.studentIdHex}/edit`)}
+											class="text-sm font-medium text-indigo-600 hover:text-indigo-800"
+											>학생 편집 →</a
 										>
 									{/if}
 									{#if data.statusForms[row.id]}
