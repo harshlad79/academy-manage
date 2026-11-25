@@ -59,8 +59,14 @@
 <section class="max-w-6xl">
 	<h1 class="text-2xl font-semibold text-gray-900">상담·대기</h1>
 	<p class="mt-2 text-sm text-gray-600">
-		학부모 공개 신청(<code class="font-mono text-[11px]">/apply?a=…</code>)과 행정 직접 입력 건을
-		상태별로 관리합니다. 전환 시 학생 문서가 생성되며, 첫 수강 등록 시 수강 등록 일시가 채워집니다.
+		{#if data.localRegistrationOnly}
+			SQLite 시뮬레이션에서는 선택한 학원의 상담 직접 등록과 상태별 조회를 지원합니다. 공개 신청,
+			상태 변경, 학생 전환은 아직 지원하지 않습니다.
+		{:else}
+			학부모 공개 신청(<code class="font-mono text-[11px]">/apply?a=…</code>)과 행정 직접 입력 건을
+			상태별로 관리합니다. 전환 시 학생 문서가 생성되며, 첫 수강 등록 시 수강 등록 일시가
+			채워집니다.
+		{/if}
 	</p>
 
 	{#if data.dbError}
@@ -248,7 +254,9 @@
 							</td>
 							{#if data.statusFilter === 'converted'}
 								<td class="px-4 py-2 align-top text-xs">
-									{#if row.enrolledAt}
+									{#if data.localRegistrationOnly}
+										<span>수강 등록 정보 미지원</span>
+									{:else if row.enrolledAt}
 										<span class="text-emerald-800"
 											>수강 등록 · {formatDateTime(row.enrolledAt)}</span
 										>
@@ -260,51 +268,55 @@
 								</td>
 							{/if}
 							<td class="px-4 py-2 align-top">
-								<div class="flex flex-col gap-2">
-									{#if row.status !== 'converted' && row.status !== 'closed'}
-										<form method="POST" action="?/convertLead" class="inline" use:enhance>
+								{#if data.localRegistrationOnly}
+									<span class="text-xs text-gray-500">조회 전용</span>
+								{:else}
+									<div class="flex flex-col gap-2">
+										{#if row.status !== 'converted' && row.status !== 'closed'}
+											<form method="POST" action="?/convertLead" class="inline" use:enhance>
+												<input type="hidden" name="leadId" value={row.id} />
+												<button
+													type="submit"
+													class="text-sm font-medium text-emerald-700 hover:text-emerald-900"
+												>
+													학생 전환
+												</button>
+											</form>
+										{/if}
+										{#if row.studentIdHex}
+											<a
+												href={resolve(`/students/${row.studentIdHex}/edit`)}
+												class="text-sm font-medium text-indigo-600 hover:text-indigo-800"
+											>
+												학생 편집 →
+											</a>
+										{/if}
+										<form
+											method="POST"
+											action="?/updateStatus"
+											class="flex flex-wrap items-end gap-1"
+											use:enhance
+										>
 											<input type="hidden" name="leadId" value={row.id} />
+											<label class="sr-only" for="status-{row.id}">상태 변경</label>
+											<select
+												id="status-{row.id}"
+												name="status"
+												class="rounded border border-gray-300 px-2 py-1 text-xs"
+											>
+												{#each data.statusOptions as s (s)}
+													<option value={s} selected={row.status === s}>{STATUS_LABEL[s]}</option>
+												{/each}
+											</select>
 											<button
 												type="submit"
-												class="text-sm font-medium text-emerald-700 hover:text-emerald-900"
+												class="text-xs font-medium text-gray-700 hover:text-gray-900"
 											>
-												학생 전환
+												상태 저장
 											</button>
 										</form>
-									{/if}
-									{#if row.studentIdHex}
-										<a
-											href={resolve(`/students/${row.studentIdHex}/edit`)}
-											class="text-sm font-medium text-indigo-600 hover:text-indigo-800"
-										>
-											학생 편집 →
-										</a>
-									{/if}
-									<form
-										method="POST"
-										action="?/updateStatus"
-										class="flex flex-wrap items-end gap-1"
-										use:enhance
-									>
-										<input type="hidden" name="leadId" value={row.id} />
-										<label class="sr-only" for="status-{row.id}">상태 변경</label>
-										<select
-											id="status-{row.id}"
-											name="status"
-											class="rounded border border-gray-300 px-2 py-1 text-xs"
-										>
-											{#each data.statusOptions as s (s)}
-												<option value={s} selected={row.status === s}>{STATUS_LABEL[s]}</option>
-											{/each}
-										</select>
-										<button
-											type="submit"
-											class="text-xs font-medium text-gray-700 hover:text-gray-900"
-										>
-											상태 저장
-										</button>
-									</form>
-								</div>
+									</div>
+								{/if}
 							</td>
 						</tr>
 					{:else}

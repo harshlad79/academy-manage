@@ -13,8 +13,13 @@ afterAll(() => {
 });
 
 test('conversion returns the existing student on retry', () => {
-	sim.simulationCreateLead('Retry', 'Guardian', '01012345678', '');
-	const lead = sim.simulationLeads().find((l) => l.studentName === 'Retry')!;
+	sim.ensureSimulationSeed();
+	expect(
+		sim.simulationCreateLead('testuser', 'academy-demo', 'Retry', 'Guardian', '01012345678', '')
+	).toBe('ok');
+	const lead = sim
+		.simulationLeads('testuser', 'academy-demo')!
+		.leads.find((l) => l.studentName === 'Retry')!;
 	const id = sim.simulationConvertLead(lead.id);
 	expect(sim.simulationConvertLead(lead.id)).toBe(id);
 });

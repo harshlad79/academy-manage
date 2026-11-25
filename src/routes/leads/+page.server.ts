@@ -13,12 +13,8 @@ import {
 } from '$lib/server/rbac';
 import type { Actions, PageServerLoad } from './$types';
 import { isSqliteSimulationMode } from '$lib/server/simulation-mode';
-import {
-	simulationConvertLead,
-	simulationCreateLead,
-	simulationLeads,
-	simulationUpdateLeadStatus
-} from '$lib/simulation/sqlite';
+import { validDirectoryFields } from '$lib/server/sqlite-student-scope';
+import { simulationCreateLead, simulationLeads } from '$lib/simulation/sqlite';
 
 const MAX_NAME = 120;
 const MAX_MEMO = 500;
@@ -68,12 +64,19 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 	const statusFilter =
 		statusRaw && LEAD_STATUSES.includes(statusRaw as LeadStatus) ? (statusRaw as LeadStatus) : null;
 	if (isSqliteSimulationMode()) {
+		const scoped = simulationLeads(
+			locals.user?.id ?? '',
+			locals.simulationAcademyId,
+			statusFilter ?? ''
+		);
+		if (!scoped) error(403, '상담·대기 큐는 관리자·행정만 이용할 수 있습니다.');
 		return {
 			statusFilter,
 			statusOptions: [...LEAD_STATUSES],
-			academyIdHex: '507f1f77bcf86cd799439011',
-			applyUrl: `${url.origin}/apply?a=academy-demo`,
-			leads: simulationLeads(statusFilter ?? ''),
+			academyIdHex: scoped.academyId,
+			applyUrl: null,
+			localRegistrationOnly: true,
+			leads: scoped.leads,
 			dbError: null as string | null
 		};
 	}
@@ -91,6 +94,7 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 			statusOptions: [...LEAD_STATUSES],
 			academyIdHex,
 			applyUrl: `${url.origin}/apply?a=${academyIdHex}`,
+			localRegistrationOnly: false,
 			leads: docs.map((d) => ({
 				id: d._id.toString(),
 				studentName: d.studentName,
@@ -113,6 +117,7 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 			statusOptions: [...LEAD_STATUSES],
 			academyIdHex: null as string | null,
 			applyUrl: null as string | null,
+			localRegistrationOnly: false,
 			leads: [] as {
 				id: string;
 				studentName: string;
@@ -137,13 +142,8 @@ export const actions: Actions = {
 		if (!rg.ok) return failFromGate(rg);
 		const fd = await request.formData();
 		const status = parseLeadStatus(fd.get('status'));
-		const leadIdRaw = fd.get('leadId')?.toString()?.trim() ?? '';
-		if (isSqliteSimulationMode()) {
-			if (!status) return fail(400, { error: '잘못된 상태 값입니다.' });
-			if (!simulationUpdateLeadStatus(leadIdRaw, status))
-				return fail(404, { error: '상담 건을 찾지 못했습니다.' });
-			return { success: true as const };
-		}
+		if (isSqliteSimulationMode())
+			return fail(403, { error: 'SQLite 상담 상태 변경은 아직 지원하지 않습니다.' });
 
 		let academyId: Types.ObjectId;
 		try {
@@ -178,6 +178,11 @@ export const actions: Actions = {
 		const rg = gateDirectoryAction(locals);
 		if (!rg.ok) return failFromGate(rg);
 		const fd = await request.formData();
+		if (
+			isSqliteSimulationMode() &&
+			!validDirectoryFields(fd, ['studentName', 'guardianName', 'phone', 'memo'])
+		)
+			return fail(400, { error: '허용하지 않는 상담 등록 항목입니다.' });
 		const v = validateStaffLeadFields(
 			String(fd.get('studentName') ?? ''),
 			String(fd.get('guardianName') ?? ''),
@@ -186,8 +191,22 @@ export const actions: Actions = {
 		);
 		if ('error' in v) return fail(400, { error: v.error });
 		if (isSqliteSimulationMode()) {
-			simulationCreateLead(v.studentName, v.guardianName, v.phone, v.memo ?? '');
-			return { success: true as const };
+			try {
+				const result = simulationCreateLead(
+					locals.user?.id ?? '',
+					locals.simulationAcademyId,
+					v.studentName,
+					v.guardianName,
+					v.phone,
+					v.memo ?? ''
+				);
+				if (result === 'forbidden') return fail(403, { error: '상담 등록 권한이 없습니다.' });
+				if (result === 'invalid')
+					return fail(400, { error: '상담 등록 요청이 올바르지 않습니다.' });
+				return { success: true as const };
+			} catch {
+				return fail(503, { error: '상담 등록을 완료하지 못했습니다.' });
+			}
 		}
 
 		const userId = locals.user?.id;
@@ -217,12 +236,8 @@ export const actions: Actions = {
 		const rg = gateDirectoryAction(locals);
 		if (!rg.ok) return failFromGate(rg);
 		const fd = await request.formData();
-		const leadIdRaw = fd.get('leadId')?.toString()?.trim() ?? '';
-		if (isSqliteSimulationMode()) {
-			const studentId = simulationConvertLead(leadIdRaw);
-			if (!studentId) return fail(404, { error: '상담 건을 찾지 못했습니다.' });
-			return { success: true as const, studentId };
-		}
+		if (isSqliteSimulationMode())
+			return fail(403, { error: 'SQLite 학생 전환은 아직 지원하지 않습니다.' });
 		const leadId = parseLeadId(fd.get('leadId'));
 
 		let academyId: Types.ObjectId;

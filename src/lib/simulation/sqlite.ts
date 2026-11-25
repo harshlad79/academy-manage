@@ -1584,45 +1584,98 @@ export function simulationDeleteMakeup(
 	}
 }
 
-export function simulationLeads(statusFilter = '') {
-	ensureSimulationSeed();
-	return getDatabase()
-		.prepare(
-			`SELECT id, student_name AS studentName, guardian_name AS guardianName, phone, memo, source, status, student_id AS studentIdHex, created_at AS createdAt FROM leads WHERE academy_id = ? AND (? = '' OR status = ?) ORDER BY created_at DESC LIMIT 200`
-		)
-		.all('academy-demo', statusFilter, statusFilter) as Array<{
-		id: string;
-		studentName: string;
-		guardianName: string;
-		phone: string;
-		memo: string | null;
-		source: 'web' | 'staff';
-		status: 'new' | 'contacted' | 'waitlisted' | 'converted' | 'closed';
-		studentIdHex: string | null;
-		convertedAt: string | null;
-		enrolledAt: string | null;
-		createdAt: string;
-	}>;
+type SimulationLeadRow = {
+	id: string;
+	studentName: string;
+	guardianName: string;
+	phone: string;
+	memo: string | null;
+	source: 'web' | 'staff';
+	status: 'new' | 'contacted' | 'waitlisted' | 'converted' | 'closed';
+	studentIdHex: string | null;
+	convertedAt: string | null;
+	enrolledAt: string | null;
+	createdAt: string;
+};
+
+function selectedLeadStaff(userId: string, selected: string | null | undefined) {
+	if (!userId || !selected) return null;
+	const actor = selectedSimulationMembership(userId, selected);
+	return actor && ['academy_admin', 'office'].includes(actor.role) ? actor : null;
 }
 
-export function simulationLead(id: string) {
-	return simulationLeads('').find((lead) => lead.id === id);
+/** Read the selected academy and its persisted authorization in one snapshot. */
+export function simulationLeads(
+	userId: string,
+	selected: string | null | undefined,
+	statusFilter = ''
+) {
+	const db = getDatabase();
+	db.exec('BEGIN');
+	try {
+		const actor = selectedLeadStaff(userId, selected);
+		if (!actor) return null;
+		const leads = db
+			.prepare(
+				`
+			SELECT l.id, l.student_name AS studentName, l.guardian_name AS guardianName,
+			l.phone, l.memo, l.source, l.status, s.id AS studentIdHex,
+			NULL AS convertedAt, NULL AS enrolledAt, l.created_at AS createdAt
+			FROM leads l LEFT JOIN students s ON s.id=l.student_id AND s.academy_id=l.academy_id
+			WHERE l.academy_id=? AND (?='' OR l.status=?)
+			ORDER BY l.created_at DESC,l.id LIMIT 200`
+			)
+			.all(actor.academyId, statusFilter, statusFilter) as SimulationLeadRow[];
+		return { academyId: actor.academyId, leads };
+	} finally {
+		db.exec('ROLLBACK');
+	}
 }
 
+function validLeadText(value: string, max: number, required: boolean) {
+	return (
+		typeof value === 'string' &&
+		value === value.trim() &&
+		value.length <= max &&
+		(!required || value.length > 0) &&
+		Array.from(value).every((ch) => {
+			const code = ch.charCodeAt(0);
+			return code >= 32 && (code < 127 || code > 159);
+		})
+	);
+}
+
+/** Registration only, not student conversion or enrollment. */
 export function simulationCreateLead(
+	userId: string,
+	selected: string | null | undefined,
 	studentName: string,
 	guardianName: string,
 	phone: string,
 	memo: string
-): void {
-	ensureSimulationSeed();
-	getDatabase()
-		.prepare(
+): 'ok' | 'forbidden' | 'invalid' {
+	const db = getDatabase();
+	db.exec('BEGIN IMMEDIATE');
+	try {
+		const actor = selectedLeadStaff(userId, selected);
+		if (!actor) {
+			db.exec('ROLLBACK');
+			return 'forbidden';
+		}
+		if (
+			!validLeadText(studentName, 120, true) ||
+			!validLeadText(guardianName, 120, true) ||
+			!/^010[0-9]{8}$/.test(phone) ||
+			!validLeadText(memo, 500, false)
+		) {
+			db.exec('ROLLBACK');
+			return 'invalid';
+		}
+		db.prepare(
 			'INSERT INTO leads (id, academy_id, student_name, guardian_name, phone, memo, source, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
-		)
-		.run(
+		).run(
 			`lead-${randomUUID()}`,
-			'academy-demo',
+			actor.academyId,
 			studentName,
 			guardianName,
 			phone,
@@ -1631,6 +1684,12 @@ export function simulationCreateLead(
 			'new',
 			new Date().toISOString()
 		);
+		db.exec('COMMIT');
+		return 'ok';
+	} catch (error) {
+		db.exec('ROLLBACK');
+		throw error;
+	}
 }
 
 export function simulationUpdateLeadStatus(id: string, status: string): boolean {

@@ -50,7 +50,11 @@ export const load: LayoutServerLoad = async ({ locals, url }) => {
 		isSqliteSimulationMode() && locals.simulationAcademyId !== 'academy-demo';
 	const links = [...navLinksForRole(membership?.role ?? null)].filter(
 		(link) =>
-			(!limitedSimulation && !(isSqliteSimulationMode() && link.href === '/communications')) ||
+			(!limitedSimulation &&
+				!(
+					isSqliteSimulationMode() &&
+					(link.href === '/communications' || link.href === '/leads')
+				)) ||
 			simulationRouteAllowed(locals.simulationAcademyId, membership?.role ?? null, link.href)
 	);
 	if (

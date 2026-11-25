@@ -12,7 +12,6 @@ import {
 } from '$lib/server/rbac';
 import type { Actions, PageServerLoad } from './$types';
 import { isSqliteSimulationMode } from '$lib/server/simulation-mode';
-import { simulationLead, simulationUpdateLeadStatus } from '$lib/simulation/sqlite';
 
 function ensureLeadsPageAccess(locals: App.Locals): void {
 	const m = ensureStaffAcademyMember(locals);
@@ -35,11 +34,7 @@ function parseLeadStatus(raw: FormDataEntryValue | null): LeadStatus | null {
 
 export const load: PageServerLoad = async ({ locals, params }) => {
 	ensureLeadsPageAccess(locals);
-	if (isSqliteSimulationMode()) {
-		const lead = simulationLead(params.id ?? '');
-		if (!lead) error(404, '해당 학원에서 상담·대기 건을 찾지 못했습니다.');
-		return { statusOptions: [...LEAD_STATUSES], lead, dbError: null as string | null };
-	}
+	if (isSqliteSimulationMode()) error(403, 'SQLite 상담 상세는 아직 지원하지 않습니다.');
 
 	const leadId = parseObjectId(params.id);
 	if (!leadId) {
@@ -86,12 +81,8 @@ export const actions: Actions = {
 		if (!rg.ok) return failFromGate(rg);
 		const fd = await request.formData();
 		const status = parseLeadStatus(fd.get('status'));
-		if (isSqliteSimulationMode()) {
-			if (!status) return fail(400, { error: '잘못된 상태 값입니다.' });
-			if (!simulationUpdateLeadStatus(params.id ?? '', status))
-				return fail(404, { error: '상담 건을 찾지 못했습니다.' });
-			return { success: true as const };
-		}
+		if (isSqliteSimulationMode())
+			return fail(403, { error: 'SQLite 상담 상태 변경은 아직 지원하지 않습니다.' });
 
 		const leadId = parseObjectId(params.id);
 		if (!leadId) {
@@ -133,6 +124,9 @@ export const actions: Actions = {
 	convertLead: async ({ locals, params }) => {
 		const rg = gateDirectoryAction(locals);
 		if (!rg.ok) return failFromGate(rg);
+
+		if (isSqliteSimulationMode())
+			return fail(403, { error: 'SQLite 학생 전환은 아직 지원하지 않습니다.' });
 
 		const leadId = parseObjectId(params.id);
 		if (!leadId) {
