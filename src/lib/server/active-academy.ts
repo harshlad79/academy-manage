@@ -256,6 +256,7 @@ export function simulationRouteAllowed(
 	role: AcademyRole | null,
 	route: string | null
 ): boolean {
+	if (route === '/invite/accept') return false;
 	if (route === '/' || route === '/apply' || route === '/apply/success') return true;
 	if (!academyId || !role) return false;
 	if (route === '/p' || route === '/p/settings' || route === '/p/receipt/[id]')

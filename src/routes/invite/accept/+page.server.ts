@@ -1,7 +1,8 @@
-import { fail, redirect } from '@sveltejs/kit';
+import { error, fail, redirect } from '@sveltejs/kit';
 
 import { buildInviteAcceptReturnPath } from '$lib/server/invite-return';
 import { isMockAuthMode } from '$lib/server/auth';
+import { isSqliteSimulationMode } from '$lib/server/simulation-mode';
 import {
 	consumeAcademyInviteForLoggedInUser,
 	consumeInviteFailureMessage,
@@ -15,6 +16,7 @@ import { AcademyInvite, type AcademyInviteRole } from '$lib/server/models/academ
 import type { Actions, PageServerLoad } from './$types';
 
 export const load: PageServerLoad = async ({ url, locals }) => {
+	if (isSqliteSimulationMode()) error(403, 'SQLite에서는 초대 수락을 지원하지 않습니다.');
 	const token = url.searchParams.get('token')?.trim() ?? '';
 	if (!token) {
 		return { kind: 'missing' as const };
@@ -55,6 +57,7 @@ export const load: PageServerLoad = async ({ url, locals }) => {
 
 export const actions: Actions = {
 	acceptInvite: async ({ request, locals }) => {
+		if (isSqliteSimulationMode()) error(403, 'SQLite에서는 초대 수락을 지원하지 않습니다.');
 		const uid = locals.user?.id;
 		if (!uid) {
 			return fail(401, { error: '로그인이 필요합니다.' });
