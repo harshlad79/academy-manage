@@ -8,6 +8,7 @@ import { AcademyMembership } from '$lib/server/models/academy-membership';
 import { ensurePlatformSuperAdmin } from '$lib/server/rbac';
 import type { Actions, PageServerLoad } from './$types';
 import { isSqliteSimulationMode } from '$lib/server/simulation-mode';
+import { validDirectoryFields } from '$lib/server/sqlite-student-scope';
 import {
 	simulationAcademiesData,
 	simulationCreateAcademy,
@@ -58,15 +59,41 @@ export const load: PageServerLoad = async ({ locals }) => {
 
 export const actions: Actions = {
 	createAcademy: async ({ request, locals }) => {
-		ensurePlatformSuperAdmin(locals);
+		const membership = ensurePlatformSuperAdmin(locals);
+		if (isSqliteSimulationMode()) {
+			let fd: FormData;
+			try {
+				fd = await request.formData();
+			} catch {
+				return fail(400, { error: '잘못된 학원 입력입니다.' });
+			}
+			const name = fd.get('name');
+			if (
+				!validDirectoryFields(fd, ['name']) ||
+				typeof name !== 'string' ||
+				!name.trim() ||
+				name.trim().length > MAX_ACADEMY_NAME
+			)
+				return fail(400, { error: '학원 이름을 1~120자로 입력하세요.' });
+			let result: ReturnType<typeof simulationCreateAcademy>;
+			try {
+				result = simulationCreateAcademy(
+					locals.user!.id,
+					locals.simulationAcademyId,
+					membership.role,
+					name
+				);
+			} catch {
+				return fail(500, { error: '학원을 생성하지 못했습니다.' });
+			}
+			if (result === 'forbidden') return fail(403, { error: '학원 생성 권한이 없습니다.' });
+			if (result === 'invalid') return fail(400, { error: '학원 이름을 1~120자로 입력하세요.' });
+			redirect(303, '/platform/academies');
+		}
 		const fd = await request.formData();
 		const name = fd.get('name')?.toString()?.trim() ?? '';
 		if (!name || name.length > MAX_ACADEMY_NAME) {
 			return fail(400, { error: '학원 이름을 1~120자로 입력하세요.' });
-		}
-		if (isSqliteSimulationMode()) {
-			simulationCreateAcademy(name);
-			redirect(303, '/platform/academies');
 		}
 		await connectDB();
 		const doc = await Academy.create({ name, status: 'active' });

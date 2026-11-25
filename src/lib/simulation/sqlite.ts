@@ -3810,14 +3810,36 @@ export function simulationAcademiesData() {
 	};
 }
 
-export function simulationCreateAcademy(name: string): void {
-	ensureSimulationSeed();
+export function simulationCreateAcademy(
+	userId: string,
+	selected: string | null | undefined,
+	expectedRole: SimulationRole,
+	name: string
+): 'ok' | 'forbidden' | 'invalid' {
+	// Existing /platform/academies route is reachable only in the demo selection.
+	if (selected !== 'academy-demo' || expectedRole !== 'super_admin' || !userId) return 'forbidden';
+	if (typeof name !== 'string' || !name.trim() || name.trim().length > 120) return 'invalid';
 	const db = getDatabase();
-	const id = `academy-${randomUUID()}`;
-	db.prepare('INSERT INTO academies (id, name, status) VALUES (?, ?, ?)').run(id, name, 'active');
-	db.prepare(
-		'INSERT INTO memberships (user_id, academy_id, role, linked_teacher_id) VALUES (?, ?, ?, ?)'
-	).run('superadmin', id, 'super_admin', null);
+	db.exec('BEGIN IMMEDIATE');
+	try {
+		const actor = selectedSimulationMembership(userId, selected);
+		if (!actor || actor.role !== 'super_admin') return 'forbidden';
+		const id = 'academy-' + randomUUID();
+		const academy = db
+			.prepare('INSERT INTO academies (id,name,status) VALUES (?,?,?)')
+			.run(id, name.trim(), 'active');
+		if (academy.changes !== 1) throw new Error('Academy insert did not create one row');
+		const membership = db
+			.prepare(
+				'INSERT INTO memberships (user_id,academy_id,role,linked_teacher_id) VALUES (?,?,?,?)'
+			)
+			.run(userId, id, 'super_admin', null);
+		if (membership.changes !== 1) throw new Error('Membership insert did not create one row');
+		db.exec('COMMIT');
+		return 'ok';
+	} finally {
+		if (db.isTransaction) db.exec('ROLLBACK');
+	}
 }
 
 export function simulationUpdateAcademyStatus(id: string, status: 'active' | 'inactive'): boolean {

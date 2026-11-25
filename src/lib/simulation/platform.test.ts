@@ -14,7 +14,15 @@ afterAll(() => {
 });
 
 test('new academy member view reflects its own name, state and memberships', () => {
-	sim.simulationCreateAcademy('Platform verification');
+	sim.ensureSimulationSeed();
+	expect(
+		sim.simulationCreateAcademy(
+			'superadmin',
+			'academy-demo',
+			'super_admin',
+			'Platform verification'
+		)
+	).toBe('ok');
 	const academy = sim
 		.simulationAcademiesData()
 		.rows.find((r) => r.name === 'Platform verification')!;
