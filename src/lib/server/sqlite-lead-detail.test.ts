@@ -521,3 +521,183 @@ describe('R40 scoped closure reason', () => {
 		expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
 	});
 });
+
+async function memoScope(locals: App.Locals, id: string): Promise<string> {
+	const result = (await read(locals, id)) as unknown as { memoScope: string };
+	expect(result.memoScope).toMatch(/^[a-f0-9]{64}$/);
+	return result.memoScope;
+}
+async function editMemo(locals: App.Locals, id: string, values: Record<string, string> | FormData) {
+	const action = detailActions.updateMemo!;
+	expect(action).toBeTypeOf('function');
+	return action({
+		locals,
+		params: { id },
+		request: new Request('http://localhost/leads/' + id + '?/updateMemo', {
+			method: 'POST',
+			body: values instanceof FormData ? values : new URLSearchParams(values)
+		})
+	} as Parameters<typeof action>[0]);
+}
+describe('R41 scoped memo editing', () => {
+	it('office edits and clears the existing memo, admin edits own academy, with list/detail readback and only memo changed', async () => {
+		const office = await context();
+		const id = 'r35-local';
+		const before = snapshot();
+		const scope = await memoScope(office, id);
+		expect(
+			await editMemo(office, id, { memoScope: scope, memo: '  Fixture revised memo  ' })
+		).toMatchObject({ success: true });
+		expect(await read(office, id)).toMatchObject({ lead: { memo: 'Fixture revised memo' } });
+		expect(await list(office)).toMatchObject({
+			leads: expect.arrayContaining([expect.objectContaining({ id, memo: 'Fixture revised memo' })])
+		});
+		const after = snapshot();
+		expect(after.leads).toEqual(
+			before.leads.map((row) =>
+				(row as Record<string, unknown>).id === id ? { ...row, memo: 'Fixture revised memo' } : row
+			)
+		);
+		expect({ ...after, leads: before.leads }).toEqual(before);
+		const admin = await context(demo, 'r35-admin');
+		expect(JSON.stringify(await list(admin))).not.toContain('Fixture revised memo');
+		expect(
+			await editMemo(office, id, { memoScope: await memoScope(office, id), memo: '  ' })
+		).toMatchObject({ success: true });
+		expect(await read(office, id)).toMatchObject({ lead: { memo: null } });
+		expect(
+			await editMemo(admin, 'r35-foreign', {
+				memoScope: await memoScope(admin, 'r35-foreign'),
+				memo: 'x'.repeat(500)
+			})
+		).toMatchObject({ success: true });
+		expect(await read(admin, 'r35-foreign')).toMatchObject({ lead: { memo: 'x'.repeat(500) } });
+	});
+	it('rejects invalid, extra, missing, duplicate and file fields and cross-tenant, corrupt or unauthorized requests', async () => {
+		const actor = await context();
+		const id = 'r35-local';
+		const scope = await memoScope(actor, id);
+		const before = snapshot();
+		for (const patch of [
+			{ memo: 'x'.repeat(501) },
+			{ memo: 'bad\u0000memo' },
+			{ academyId: demo },
+			{ studentName: 'forged' },
+			{ guardianName: 'forged' },
+			{ phone: 'forged' },
+			{ status: 'closed' },
+			{ closeReason: 'forged' },
+			{ studentId: 'forged' },
+			{ convertedAt: 'forged' },
+			{ enrolledAt: 'forged' },
+			{ leadId: id },
+			{ memoScope: 'bad' }
+		] as Record<string, string>[]) {
+			expect(
+				await editMemo(actor, id, { memoScope: scope, memo: 'fixture', ...patch })
+			).toMatchObject({ status: 400 });
+		}
+		expect(await editMemo(actor, id, { memoScope: scope })).toMatchObject({ status: 400 });
+		const duplicate = new FormData();
+		duplicate.append('memoScope', scope);
+		duplicate.append('memo', 'first');
+		duplicate.append('memo', 'second');
+		expect(await editMemo(actor, id, duplicate)).toMatchObject({ status: 400 });
+		duplicate.delete('memo');
+		duplicate.append('memo', new Blob(['fixture']), 'fixture.txt');
+		expect(await editMemo(actor, id, duplicate)).toMatchObject({ status: 400 });
+		for (const foreign of [
+			'r35-foreign',
+			'r35-corrupt',
+			'r36-dangling',
+			'r36-unlinked-converted',
+			'missing'
+		])
+			expect(await editMemo(actor, foreign, { memoScope: scope, memo: 'fixture' })).toMatchObject({
+				status: 404
+			});
+		for (const role of ['teacher-demo', 'parent-kim'])
+			expect(
+				await editMemo(await context(branch, role), id, { memoScope: scope, memo: 'fixture' })
+			).toMatchObject({ status: 403 });
+		expect(
+			await editMemo(await context(demo), 'r35-foreign', { memoScope: scope, memo: 'fixture' })
+		).toMatchObject({ status: 409 });
+		expect(await editMemo(actor, id, { memoScope: dummy, memo: 'fixture' })).toMatchObject({
+			status: 409
+		});
+		expect(snapshot()).toEqual(before);
+	});
+	it('rejects stale memo and revoked persisted membership without writes', async () => {
+		const actor = await context();
+		const id = 'r35-local';
+		const stale = await memoScope(actor, id);
+		expect(await editMemo(actor, id, { memoScope: stale, memo: 'new fixture memo' })).toMatchObject(
+			{ success: true }
+		);
+		const before = snapshot();
+		expect(await editMemo(actor, id, { memoScope: stale, memo: 'stale fixture' })).toMatchObject({
+			status: 409
+		});
+		const current = await memoScope(actor, id);
+		db.exec(
+			"UPDATE memberships SET role='teacher' WHERE user_id='testuser' AND academy_id='r35-branch'"
+		);
+		try {
+			expect(await editMemo(actor, id, { memoScope: current, memo: 'revoked' })).toMatchObject({
+				status: 403
+			});
+			await expect(read(actor, id)).rejects.toMatchObject({ status: 403 });
+		} finally {
+			db.exec(
+				"UPDATE memberships SET role='office' WHERE user_id='testuser' AND academy_id='r35-branch'"
+			);
+		}
+		expect(snapshot()).toEqual(before);
+	});
+	it('edits valid closed and converted history without altering status, reason, links or milestones, and rolls back on failure', async () => {
+		const actor = await context();
+		const id = 'r35-local-linked';
+		db.exec(
+			"UPDATE leads SET converted_at='2026-10-30T00:00:00Z',enrolled_at='2026-10-31T00:00:00Z' WHERE id='r35-local-linked'"
+		);
+		const admin = await context(demo, 'r35-admin');
+		const before = snapshot();
+		expect(
+			await editMemo(actor, id, {
+				memoScope: await memoScope(actor, id),
+				memo: 'converted fixture'
+			})
+		).toMatchObject({ success: true });
+		expect(
+			await editMemo(admin, 'r35-foreign', {
+				memoScope: await memoScope(admin, 'r35-foreign'),
+				memo: 'closed fixture'
+			})
+		).toMatchObject({ success: true });
+		const after = snapshot();
+		expect(after.leads).toEqual(
+			before.leads.map((row) => {
+				const key = (row as Record<string, unknown>).id;
+				return key === id
+					? { ...row, memo: 'converted fixture' }
+					: key === 'r35-foreign'
+						? { ...row, memo: 'closed fixture' }
+						: row;
+			})
+		);
+		expect({ ...after, leads: before.leads }).toEqual(before);
+		const scope = await memoScope(actor, id);
+		db.exec(
+			"CREATE TRIGGER r41_abort BEFORE UPDATE ON leads WHEN NEW.id='r35-local-linked' BEGIN SELECT RAISE(ABORT,'fixture failure'); END"
+		);
+		try {
+			expect(
+				await editMemo(actor, id, { memoScope: scope, memo: 'rollback fixture' })
+			).toMatchObject({ status: 503 });
+			expect(snapshot()).toEqual(after);
+		} finally {
+			db.exec('DROP TRIGGER r41_abort');
+		}
+	});
+});

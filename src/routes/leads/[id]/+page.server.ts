@@ -12,7 +12,12 @@ import {
 } from '$lib/server/rbac';
 import type { Actions, PageServerLoad } from './$types';
 import { isSqliteSimulationMode } from '$lib/server/simulation-mode';
-import { simulationLeadDetail, SIMULATION_ORDINARY_LEAD_STATUSES } from '$lib/simulation/sqlite';
+import {
+	simulationLeadDetail,
+	simulationUpdateLeadMemo,
+	SIMULATION_ORDINARY_LEAD_STATUSES
+} from '$lib/simulation/sqlite';
+import { validDirectoryFields } from '$lib/server/sqlite-student-scope';
 import { sqliteLeadStatusAction } from '$lib/server/sqlite-lead-status';
 import { sqliteLeadConvertAction } from '$lib/server/sqlite-lead-convert';
 
@@ -49,6 +54,7 @@ export const load: PageServerLoad = async ({ locals, params }) => {
 			statusOptions: [...SIMULATION_ORDINARY_LEAD_STATUSES] as LeadStatus[],
 			lead: result.lead,
 			statusScope: result.statusScope,
+			memoScope: result.memoScope,
 			conversionScope: result.conversionScope,
 			localStatusOnly: true,
 			dbError: null as string | null
@@ -71,6 +77,7 @@ export const load: PageServerLoad = async ({ locals, params }) => {
 			statusOptions: [...LEAD_STATUSES],
 			localStatusOnly: false,
 			statusScope: null as string | null,
+			memoScope: null as string | null,
 			conversionScope: null as string | null,
 			lead: {
 				id: doc!._id.toString(),
@@ -93,6 +100,7 @@ export const load: PageServerLoad = async ({ locals, params }) => {
 			statusOptions: [...LEAD_STATUSES],
 			localStatusOnly: false,
 			statusScope: null as string | null,
+			memoScope: null as string | null,
 			conversionScope: null as string | null,
 			lead: null as never,
 			dbError: 'MongoDB에 연결할 수 없습니다. DB를 띄우고 시드한 뒤 다시 시도하세요.'
@@ -101,6 +109,42 @@ export const load: PageServerLoad = async ({ locals, params }) => {
 };
 
 export const actions: Actions = {
+	updateMemo: async ({ locals, params, request }) => {
+		const rg = gateDirectoryAction(locals);
+		if (!rg.ok) return failFromGate(rg);
+		if (!isSqliteSimulationMode())
+			return fail(400, { error: '이 환경에서는 상담 메모 변경을 지원하지 않습니다.' });
+		const fd = await request.formData();
+		const memo = fd.get('memo');
+		const scope = fd.get('memoScope');
+		if (
+			!validDirectoryFields(fd, ['memo', 'memoScope']) ||
+			typeof memo !== 'string' ||
+			typeof scope !== 'string'
+		)
+			return fail(400, { error: '잘못된 상담 메모 변경 요청입니다.' });
+		try {
+			const result = simulationUpdateLeadMemo(
+				locals.user?.id ?? '',
+				locals.simulationAcademyId,
+				params.id ?? '',
+				scope,
+				memo.trim()
+			);
+			if (result === 'ok') return { success: true as const };
+			if (result === 'forbidden') return fail(403, { error: '상담 메모 변경 권한이 없습니다.' });
+			if (result === 'missing')
+				return fail(404, { error: '해당 학원에서 상담·대기 건을 찾지 못했습니다.' });
+			if (result === 'conflict')
+				return fail(409, {
+					error: '상담 메모 또는 학원 선택이 변경되었습니다. 새로고침해 주세요.'
+				});
+			return fail(400, { error: '메모는 500자 이하의 유효한 텍스트로 입력하세요.' });
+		} catch {
+			return fail(503, { error: '상담 메모 변경을 완료하지 못했습니다.' });
+		}
+	},
+
 	updateStatus: async ({ locals, params, request }) => {
 		const rg = gateDirectoryAction(locals);
 		if (!rg.ok) return failFromGate(rg);

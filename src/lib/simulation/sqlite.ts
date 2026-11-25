@@ -1739,6 +1739,23 @@ function leadStatusScope(actor: SimulationMembership, row: ScopedLeadRow): strin
 		.digest('hex');
 }
 
+/** Memo snapshot guard; persisted membership and readability are checked separately. */
+function leadMemoScope(actor: SimulationMembership, row: ScopedLeadRow): string {
+	return createHash('sha256')
+		.update(
+			JSON.stringify([
+				'lead-memo',
+				actor.id,
+				actor.academyId,
+				actor.role,
+				row.id,
+				row.createdAt,
+				row.memo
+			])
+		)
+		.digest('hex');
+}
+
 function scopedLead(db: DatabaseSync, academyId: string, id: string) {
 	return db.prepare(scopedLeadSelect + ' AND l.id=?').get(academyId, id) as
 		| ScopedLeadRow
@@ -1761,6 +1778,7 @@ export function simulationLeadDetail(
 			status: 'ok' as const,
 			lead: publicLead(row),
 			statusScope: leadStatusScope(actor, row),
+			memoScope: leadMemoScope(actor, row),
 			conversionScope: leadConversionScope(actor, row)
 		};
 	} finally {
@@ -1907,6 +1925,43 @@ export function simulationCreateLead(
 		);
 		db.exec('COMMIT');
 		return 'ok';
+	} catch (error) {
+		db.exec('ROLLBACK');
+		throw error;
+	}
+}
+
+/** Memo only: retain every other field, including valid closed and converted history. */
+export function simulationUpdateLeadMemo(
+	userId: string,
+	selected: string | null | undefined,
+	id: string,
+	scope: string,
+	memo: string
+): 'ok' | 'forbidden' | 'invalid' | 'missing' | 'conflict' {
+	const db = getDatabase();
+	db.exec('BEGIN IMMEDIATE');
+	try {
+		const update = () => {
+			const actor = selectedLeadStaff(userId, selected);
+			if (!actor) return 'forbidden' as const;
+			if (
+				!validScopedLeadId(id) ||
+				!/^[a-f0-9]{64}$/.test(scope) ||
+				!validLeadText(memo, 500, false)
+			)
+				return 'invalid' as const;
+			const row = scopedLead(db, actor.academyId, id);
+			if (!row || !readableLead(row)) return 'missing' as const;
+			if (leadMemoScope(actor, row) !== scope) return 'conflict' as const;
+			const result = db
+				.prepare('UPDATE leads SET memo=? WHERE academy_id=? AND id=? AND memo IS ?')
+				.run(memo || null, actor.academyId, id, row.memo);
+			return result.changes === 1 ? ('ok' as const) : ('conflict' as const);
+		};
+		const result = update();
+		db.exec(result === 'ok' ? 'COMMIT' : 'ROLLBACK');
+		return result;
 	} catch (error) {
 		db.exec('ROLLBACK');
 		throw error;

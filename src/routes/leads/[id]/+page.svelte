@@ -150,6 +150,27 @@
 			</div>
 
 			<div class="mt-6 space-y-6">
+				{#if data.localStatusOnly && data.memoScope}
+					<form method="POST" action="?/updateMemo" class="space-y-2" use:enhance>
+						<input type="hidden" name="memoScope" value={data.memoScope} />
+						<label for="leadMemo" class="block text-xs font-medium text-gray-600"
+							>상담 메모 (선택)</label
+						>
+						<textarea
+							id="leadMemo"
+							name="memo"
+							maxlength="500"
+							rows="3"
+							value={data.lead.memo ?? ''}
+							class="w-full rounded-md border border-gray-300 px-3 py-2 text-sm shadow-sm focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500"
+						></textarea>
+						<button
+							type="submit"
+							class="rounded-md bg-gray-900 px-4 py-2 text-sm font-medium text-white hover:bg-gray-800"
+							>메모 저장</button
+						>
+					</form>
+				{/if}
 				{#if !data.localStatusOnly || data.statusScope}
 					<form
 						method="POST"
