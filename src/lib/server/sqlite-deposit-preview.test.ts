@@ -180,7 +180,7 @@ describe('SQLite scoped bank deposit reconciliation preview', () => {
 		expect(snapshot()).toEqual(before);
 		const html = render(Page, { props: { data } as never }).body;
 		expect(html).toContain('입금 매칭 미리보기');
-		expect(html).not.toContain('action="?/matchDeposit"');
+		expect(html).toContain('action="?/matchDeposit"');
 		expect(html).toContain('action="?/importOpenBankingStubDeposit"');
 	});
 	it('makes ambiguous, duplicate, invalid and unmatched cases explicit; excludes partial, paid and corrupt or foreign relationships', async () => {
@@ -300,7 +300,7 @@ describe('SQLite scoped bank deposit reconciliation preview', () => {
 			db.exec("INSERT INTO academy_flags VALUES ('academy-demo',1,0,1)");
 		}
 	});
-	it('rejects malformed or forged staging and keeps confirmation closed', async () => {
+	it('rejects malformed or forged staging and confirmation', async () => {
 		const before = snapshot();
 		for (const action of [actions.importOpenBankingStubDeposit!, actions.matchDeposit!]) {
 			const body = new URLSearchParams({
@@ -494,5 +494,271 @@ describe('SQLite scoped bank deposit reconciliation preview', () => {
 		} finally {
 			db.exec('DROP TRIGGER r30_abort');
 		}
+	});
+	it('explicitly confirms a staged stub once and persists exact durable receipt linkage', async () => {
+		const data = await page();
+		const stub = data!.openBankingPreview.rows.find(
+			(r: OpenBankingPreviewRow) => r.externalId === 'stub-1474242986-1'
+		)!;
+		const importScope = createHash('sha256')
+			.update(JSON.stringify(['stub-import-v1', a, 'testuser']))
+			.digest('hex');
+		const staged = await actions.importOpenBankingStubDeposit!({
+			locals: locals(),
+			request: new Request('http://localhost/payments', {
+				method: 'POST',
+				body: new URLSearchParams({
+					externalId: stub.externalId,
+					amountKrw: String(stub.amountKrw),
+					depositedAt: stub.depositedAt,
+					importScope
+				})
+			})
+		} as Parameters<NonNullable<typeof actions.importOpenBankingStubDeposit>>[0]);
+		expect(staged).toMatchObject({ success: true });
+		const loaded = await page();
+		const row = loaded!.localDepositPreview!.rows.find(
+			(r: sim.LocalDepositPreviewRow) => r.source === 'stored' && r.externalRef === stub.externalId
+		) as sim.LocalDepositPreviewRow & { matchToken?: string };
+		expect(row).toMatchObject({
+			status: 'suggested',
+			candidateCount: 1,
+			matchToken: expect.stringMatching(/^[a-f0-9]{64}$/)
+		});
+		const body = {
+			depositId: row.id,
+			invoiceLineId: 'r28-stub-target',
+			matchScope: createHash('sha256')
+				.update(JSON.stringify(['deposit-match-v1', a, 'testuser']))
+				.digest('hex'),
+			matchToken: row.matchToken!,
+			confirm: 'yes'
+		};
+		const submit = (fields = body, l = locals()) =>
+			actions.matchDeposit!({
+				locals: l,
+				request: new Request('http://localhost/payments', {
+					method: 'POST',
+					body: new URLSearchParams(fields)
+				})
+			} as Parameters<NonNullable<typeof actions.matchDeposit>>[0]);
+		const before = snapshot();
+		expect(await submit({ ...body, confirm: 'no' })).toMatchObject({ status: 400 });
+		expect(snapshot()).toEqual(before);
+		expect(await submit()).toMatchObject({ success: true });
+		const after = snapshot();
+		const payment = db.prepare('SELECT * FROM payments WHERE invoice_id=?').get(body.invoiceLineId);
+		expect(payment).toMatchObject({
+			academy_id: a,
+			amount_krw: 43004,
+			method: 'bank_import',
+			recorded_by_user_id: 'testuser',
+			paid_at: stub.depositedAt
+		});
+		expect(
+			db.prepare('SELECT status FROM invoices WHERE id=?').get(body.invoiceLineId)
+		).toMatchObject({ status: 'paid' });
+		expect(db.prepare('SELECT status FROM deposits WHERE id=?').get(body.depositId)).toMatchObject({
+			status: 'matched'
+		});
+		expect(
+			db.prepare('SELECT * FROM deposit_matches WHERE deposit_id=?').get(body.depositId)
+		).toMatchObject({
+			academy_id: a,
+			invoice_id: body.invoiceLineId,
+			payment_id: payment!.id,
+			match_token: body.matchToken,
+			matched_by_user_id: 'testuser'
+		});
+		for (const [table, records] of Object.entries(before))
+			if (!['deposits', 'invoices', 'payments', 'deposit_matches'].includes(table))
+				expect(after[table]).toEqual(records);
+		expect(after.payments).toHaveLength(before.payments.length + 1);
+		expect(after.deposits).toHaveLength(before.deposits.length);
+		expect(after.invoices).toHaveLength(before.invoices.length);
+		expect(await submit()).toMatchObject({ success: true });
+		expect(await submit({ ...body, invoiceLineId: 'r28-unique' })).toMatchObject({ status: 409 });
+		expect(snapshot()).toEqual(after);
+		expect((await page())!.localDepositPreview!.rows).not.toEqual(
+			expect.arrayContaining([expect.objectContaining({ id: body.depositId })])
+		);
+	});
+	it('denies stale previews, ambiguous or duplicate candidates, foreign and revoked actors, flags and rolls back late failure', async () => {
+		const row = (await page())!.localDepositPreview!.rows.find(
+			(r: sim.LocalDepositPreviewRow) => r.id === 'r28-d-unique'
+		) as sim.LocalDepositPreviewRow & { matchToken?: string };
+		const scope = (user: string, academy: string) =>
+			createHash('sha256')
+				.update(JSON.stringify(['deposit-match-v1', academy, user]))
+				.digest('hex');
+		const body = {
+			depositId: row.id,
+			invoiceLineId: 'r28-unique',
+			matchScope: scope('testuser', a),
+			matchToken: row.matchToken ?? '0'.repeat(64),
+			confirm: 'yes'
+		};
+		const submit = (fields = body, l = locals()) =>
+			actions.matchDeposit!({
+				locals: l,
+				request: new Request('http://localhost/payments', {
+					method: 'POST',
+					body: new URLSearchParams(fields)
+				})
+			} as Parameters<NonNullable<typeof actions.matchDeposit>>[0]);
+		const before = snapshot();
+		expect(await submit({ ...body, matchScope: scope('testuser', b) })).toMatchObject({
+			status: 403
+		});
+		expect(await submit(body, locals('testuser', b, true))).toMatchObject({ status: 403 });
+		expect(await submit(body, locals('r28-teacher', a, true))).toMatchObject({ status: 403 });
+		for (const [depositId, invoiceLineId] of [
+			['r28-d-high', 'r28-high-target'],
+			['r28-d-ambiguous', 'r28-a1'],
+			['r28-d-dup1', 'r28-unique'],
+			['r28-d-foreign', 'r28-foreign-inv'],
+			['r28-d-corrupt', 'r28-corrupt'],
+			['r28-d-partial', 'r28-partial'],
+			['r28-d-paid', 'r28-paid'],
+			['r28-d-comp1', 'r28-competing']
+		]) {
+			expect(await submit({ ...body, depositId, invoiceLineId })).toMatchObject({ status: 409 });
+		}
+		expect(snapshot()).toEqual(before);
+		const office = locals('r28-office');
+		db.exec("DELETE FROM memberships WHERE user_id='r28-office'");
+		try {
+			expect(await submit({ ...body, matchScope: scope('r28-office', a) }, office)).toMatchObject({
+				status: 403
+			});
+		} finally {
+			db.exec(
+				"INSERT INTO memberships(user_id,academy_id,role) VALUES ('r28-office','academy-demo','office')"
+			);
+		}
+		db.exec("UPDATE academy_flags SET billing_auto_import=0 WHERE academy_id='academy-demo'");
+		try {
+			expect(await submit()).toMatchObject({ status: 403 });
+		} finally {
+			db.exec("UPDATE academy_flags SET billing_auto_import=1 WHERE academy_id='academy-demo'");
+		}
+		db.exec("UPDATE deposits SET memo='changed after preview' WHERE id='r28-d-unique'");
+		try {
+			const stale = snapshot();
+			expect(await submit()).toMatchObject({ status: 409 });
+			expect(snapshot()).toEqual(stale);
+		} finally {
+			db.exec("UPDATE deposits SET memo=NULL WHERE id='r28-d-unique'");
+		}
+		db.exec(
+			"CREATE TRIGGER r31_abort BEFORE UPDATE ON deposits WHEN NEW.status='matched' BEGIN SELECT RAISE(ABORT,'fixture failure'); END"
+		);
+		try {
+			const rollback = snapshot();
+			expect(await submit()).toMatchObject({ status: 503 });
+			expect(snapshot()).toEqual(rollback);
+		} finally {
+			db.exec('DROP TRIGGER r31_abort');
+		}
+	});
+	it('confirms as persisted office staff only after current-state and competing-candidate checks', async () => {
+		invoice('r31-office-invoice', 61131);
+		deposit('r31-office-deposit', 61131, 'r31-office-ref');
+		deposit('r31-office-foreign', 61131, 'r31-office-ref', b);
+		const office = locals('r28-office');
+		const row = (await page(office))!.localDepositPreview!.rows.find(
+			(r: sim.LocalDepositPreviewRow) => r.id === 'r31-office-deposit'
+		)!;
+		expect(row).toMatchObject({
+			candidateCount: 1,
+			matchToken: expect.stringMatching(/^[a-f0-9]{64}$/)
+		});
+		const scope = (user: string, academy: string) =>
+			createHash('sha256')
+				.update(JSON.stringify(['deposit-match-v1', academy, user]))
+				.digest('hex');
+		const body = {
+			depositId: row.id,
+			invoiceLineId: 'r31-office-invoice',
+			matchScope: scope('r28-office', a),
+			matchToken: row.matchToken!,
+			confirm: 'yes'
+		};
+		const submit = (fields: Record<string, string> = body, l = office) =>
+			actions.matchDeposit!({
+				locals: l,
+				request: new Request('http://localhost/payments', {
+					method: 'POST',
+					body: new URLSearchParams(fields)
+				})
+			} as Parameters<NonNullable<typeof actions.matchDeposit>>[0]);
+		const before = snapshot();
+		expect(await submit({ ...body, amountKrw: '1' })).toMatchObject({ status: 400 });
+		expect(await submit({ ...body, depositId: ' bad ' })).toMatchObject({ status: 400 });
+		expect(await submit({ ...body, matchToken: '0'.repeat(64) })).toMatchObject({ status: 409 });
+		expect(await submit({ ...body, matchScope: scope('testuser', a) }, locals())).toMatchObject({
+			status: 409
+		});
+		expect(snapshot()).toEqual(before);
+		db.exec(
+			"UPDATE invoices SET enrollment_id='r28-e2',student_id='r28-s2' WHERE id='r31-office-invoice'"
+		);
+		try {
+			const changed = snapshot();
+			expect(await submit()).toMatchObject({ status: 409 });
+			expect(snapshot()).toEqual(changed);
+		} finally {
+			db.exec(
+				"UPDATE invoices SET enrollment_id='enrollment-1',student_id='student-1' WHERE id='r31-office-invoice'"
+			);
+		}
+		invoice('r31-competing-invoice', 61131);
+		try {
+			const changed = snapshot();
+			expect(await submit()).toMatchObject({ status: 409 });
+			expect(snapshot()).toEqual(changed);
+		} finally {
+			db.exec("DELETE FROM invoices WHERE id='r31-competing-invoice'");
+		}
+		deposit('r31-duplicate-ref', 61131, 'r31-office-ref', a, date, null, 'matched');
+		try {
+			const changed = snapshot();
+			expect(await submit()).toMatchObject({ status: 409 });
+			expect(snapshot()).toEqual(changed);
+		} finally {
+			db.exec("DELETE FROM deposits WHERE id='r31-duplicate-ref'");
+		}
+		db.exec("UPDATE academy_flags SET billing_auto_import=2 WHERE academy_id='academy-demo'");
+		try {
+			expect(await submit()).toMatchObject({ status: 403 });
+		} finally {
+			db.exec("UPDATE academy_flags SET billing_auto_import=1 WHERE academy_id='academy-demo'");
+		}
+		db.exec(
+			"CREATE TRIGGER r31_link_abort BEFORE INSERT ON deposit_matches BEGIN SELECT RAISE(ABORT,'fixture link failure'); END"
+		);
+		try {
+			const changed = snapshot();
+			expect(await submit()).toMatchObject({ status: 503 });
+			expect(snapshot()).toEqual(changed);
+		} finally {
+			db.exec('DROP TRIGGER r31_link_abort');
+		}
+		expect(await submit()).toMatchObject({ success: true });
+		const after = snapshot();
+		expect(
+			db.prepare("SELECT * FROM payments WHERE invoice_id='r31-office-invoice'").get()
+		).toMatchObject({
+			recorded_by_user_id: 'r28-office',
+			amount_krw: 61131,
+			method: 'bank_import',
+			paid_at: '2026-11-02T03:00:00.000Z'
+		});
+		expect(
+			db.prepare("SELECT status FROM deposits WHERE id='r31-office-foreign'").get()
+		).toMatchObject({ status: 'unmatched' });
+		expect(await submit()).toMatchObject({ success: true });
+		expect(snapshot()).toEqual(after);
+		expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
 	});
 });

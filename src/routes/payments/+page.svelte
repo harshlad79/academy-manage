@@ -299,7 +299,8 @@
 				</h2>
 				<p class="mt-1 text-sm text-gray-600">
 					SQLite 시뮬레이션 · 저장된 미매칭 입금 및 합성 오픈뱅킹 입금의 조회 전용 제안입니다. 합성
-					입금만 미매칭으로 등록할 수 있습니다. 실제 은행 연결 및 수납 확정은 지원하지 않습니다.
+					입금만 미매칭으로 등록할 수 있습니다. 저장된 입금의 단일 후보만 직원이 명시적으로 수납
+					확정할 수 있습니다. 실제 은행 연결이나 송금은 지원하지 않습니다.
 				</p>
 				{#if !data.localDepositPreview.enabled}
 					<p class="mt-3 text-sm text-gray-600" role="status">
@@ -336,6 +337,29 @@
 									<p class="mt-1">잘못된 입금 정보 — 제안 없음</p>
 								{:else}
 									<p class="mt-1">동일 금액의 매칭 가능한 미납 청구가 없습니다.</p>
+								{/if}
+								{#if data.localDepositPreview.matchScope && row.matchToken && row.source === 'stored' && row.status === 'suggested' && row.candidateCount === 1 && row.suggestion}
+									<form method="POST" action="?/matchDeposit" class="mt-2">
+										<input type="hidden" name="depositId" value={row.id} />
+										<input
+											type="hidden"
+											name="invoiceLineId"
+											value={row.suggestion.invoiceLineId}
+										/>
+										<input
+											type="hidden"
+											name="matchScope"
+											value={data.localDepositPreview.matchScope}
+										/>
+										<input type="hidden" name="matchToken" value={row.matchToken} />
+										<button
+											type="submit"
+											name="confirm"
+											value="yes"
+											class="rounded border px-2 py-1 text-xs"
+											>이 입금으로 청구 전액 수납 확정</button
+										>
+									</form>
 								{/if}
 								{#if data.localDepositPreview.importScope && row.source === 'stub' && row.status !== 'invalid' && row.status !== 'duplicate' && row.amountKrw !== null && row.depositedAt}
 									<form method="POST" action="?/importOpenBankingStubDeposit" class="mt-2">

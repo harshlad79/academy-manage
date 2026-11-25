@@ -41,6 +41,8 @@ import { isSqliteSimulationMode } from '$lib/server/simulation-mode';
 import {
 	simulationCreateDeposit,
 	simulationDepositPreview,
+	simulationDepositMatchScope,
+	simulationConfirmDeposit,
 	simulationStubImportScope,
 	simulationStageStubDeposit,
 	simulationCreateInvoice,
@@ -222,6 +224,10 @@ export const load: PageServerLoad = async ({ url, locals }) => {
 			localDepositPreview: {
 				enabled: preview.enabled,
 				rows: preview.rows,
+				matchScope:
+					preview.enabled && locals.simulationAcademyId === actor.academyId
+						? simulationDepositMatchScope(locals.user!.id, actor.academyId)
+						: null,
 				importScope:
 					preview.enabled &&
 					process.env.OPEN_BANKING_ENABLED === 'true' &&
@@ -811,8 +817,52 @@ export const actions: Actions = {
 	},
 
 	matchDeposit: async ({ request, locals }) => {
-		if (isSqliteSimulationMode())
-			return fail(400, { error: 'SQLite 시뮬레이션에서 아직 지원하지 않는 작업입니다.' });
+		if (isSqliteSimulationMode()) {
+			const rg = gateFinanceAction(locals);
+			if (!rg.ok) return failFromGate(rg);
+			const data = await request.formData();
+			const fields = ['depositId', 'invoiceLineId', 'matchScope', 'matchToken', 'confirm'];
+			if (
+				Array.from(data.keys()).some((key) => !fields.includes(key)) ||
+				fields.some((key) => data.getAll(key).length !== 1 || typeof data.get(key) !== 'string')
+			)
+				return fail(400, { error: '입금 확정 요청이 올바르지 않습니다.' });
+			const depositId = data.get('depositId') as string;
+			const invoiceId = data.get('invoiceLineId') as string;
+			const scope = data.get('matchScope') as string;
+			const token = data.get('matchToken') as string;
+			if (
+				!/^[A-Za-z0-9_-]{1,256}$/.test(depositId) ||
+				!/^[A-Za-z0-9_-]{1,256}$/.test(invoiceId) ||
+				!/^[a-f0-9]{64}$/.test(scope) ||
+				!/^[a-f0-9]{64}$/.test(token) ||
+				data.get('confirm') !== 'yes'
+			)
+				return fail(400, { error: '입금 확정 요청이 올바르지 않습니다.' });
+			try {
+				const stubs = stubTransactionsForPreviewMonth().map((t) => ({
+					externalId: t.externalId,
+					amountKrw: t.amountKrw,
+					depositedAt: t.depositedAt.toISOString(),
+					memo: t.memo ?? null
+				}));
+				const result = simulationConfirmDeposit(
+					locals.user?.id ?? '',
+					locals.simulationAcademyId,
+					scope,
+					token,
+					depositId,
+					invoiceId,
+					stubs
+				);
+				if (result === 'forbidden') return fail(403, { error: '입금 확정 권한이 없습니다.' });
+				if (result === 'conflict')
+					return fail(409, { error: '입금 또는 청구 상태를 다시 확인하세요.' });
+				return { success: true as const };
+			} catch {
+				return fail(503, { error: '입금 확정을 완료하지 못했습니다.' });
+			}
+		}
 		const rg = gateFinanceAction(locals);
 		if (!rg.ok) return failFromGate(rg);
 		const uid = locals.user?.id;

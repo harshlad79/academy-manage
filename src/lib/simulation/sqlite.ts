@@ -204,6 +204,15 @@ function getDatabase(): DatabaseSync {
 			method TEXT NOT NULL,
 			recorded_by_user_id TEXT NOT NULL
 		);
+		CREATE TABLE IF NOT EXISTS deposit_matches (
+			deposit_id TEXT PRIMARY KEY REFERENCES deposits(id),
+			academy_id TEXT NOT NULL REFERENCES academies(id),
+			invoice_id TEXT NOT NULL UNIQUE REFERENCES invoices(id),
+			payment_id TEXT NOT NULL UNIQUE REFERENCES payments(id),
+			match_token TEXT NOT NULL,
+			matched_by_user_id TEXT NOT NULL,
+			matched_at TEXT NOT NULL
+		);
 	`);
 	try {
 		database.exec('ALTER TABLE students ADD COLUMN guardian_name TEXT');
@@ -1723,6 +1732,7 @@ export type LocalDepositPreviewRow = {
 	externalRef: string | null;
 	status: 'suggested' | 'ambiguous' | 'unmatched' | 'duplicate' | 'invalid';
 	candidateCount: number;
+	matchToken: string | null;
 	suggestion: {
 		invoiceLineId: string;
 		confidence: 'high' | 'medium';
@@ -1866,24 +1876,37 @@ export function simulationDepositPreview(
 	const db = getDatabase();
 	db.exec('BEGIN');
 	try {
-		const actor = selectedSimulationMembership(userId, selected);
-		const empty = {
-			enabled: false,
-			rows: [] as LocalDepositPreviewRow[],
-			matchingLines: [] as PreviewLine[],
-			pendingDeposits: [] as PreviewDeposit[],
-			suggestions: [] as DepositMatchSuggestion[],
-			stubRows: [] as PreviewStub[]
-		};
-		if (!actor || !['academy_admin', 'office'].includes(actor.role)) return empty;
-		const flag = db
-			.prepare('SELECT billing_auto_import AS enabled FROM academy_flags WHERE academy_id=?')
-			.get(actor.academyId) as { enabled: number } | undefined;
-		if (flag && flag.enabled !== 1) return empty;
-		const matchingLines = (
-			db
-				.prepare(
-					`
+		return readSimulationDepositPreview(db, userId, selected, stubs);
+	} finally {
+		db.exec('COMMIT');
+	}
+}
+
+// Called only inside a read or write transaction; confirmation reuses the same eligibility logic.
+function readSimulationDepositPreview(
+	db: DatabaseSync,
+	userId: string,
+	selected: string | null | undefined,
+	stubs: PreviewStub[]
+) {
+	const actor = selectedSimulationMembership(userId, selected);
+	const empty = {
+		enabled: false,
+		rows: [] as LocalDepositPreviewRow[],
+		matchingLines: [] as PreviewLine[],
+		pendingDeposits: [] as PreviewDeposit[],
+		suggestions: [] as DepositMatchSuggestion[],
+		stubRows: [] as PreviewStub[]
+	};
+	if (!actor || !['academy_admin', 'office'].includes(actor.role)) return empty;
+	const flag = db
+		.prepare('SELECT billing_auto_import AS enabled FROM academy_flags WHERE academy_id=?')
+		.get(actor.academyId) as { enabled: number } | undefined;
+	if (flag && flag.enabled !== 1) return empty;
+	const matchingLines = (
+		db
+			.prepare(
+				`
    SELECT i.id, e.id AS enrollmentId, s.name AS studentName, c.name AS courseName,
           i.amount_krw AS amountKrw, '수강료' AS description, '' AS dueDate, i.status, NULL AS paidAt
    FROM invoices i
@@ -1894,132 +1917,367 @@ export function simulationDepositPreview(
     AND NOT EXISTS (SELECT 1 FROM payments p WHERE p.invoice_id=i.id)
    ORDER BY i.id
   `
-				)
-				.all(actor.academyId) as PreviewLine[]
-		).filter(
-			(l) =>
-				validPreviewId(l.id) &&
-				validPreviewId(l.enrollmentId) &&
-				validPreviewAmount(l.amountKrw) &&
-				typeof l.studentName === 'string' &&
-				l.studentName.trim().length > 0 &&
-				typeof l.courseName === 'string' &&
-				l.courseName.trim().length > 0
-		);
-		const stored = db
-			.prepare(
-				`
+			)
+			.all(actor.academyId) as PreviewLine[]
+	).filter(
+		(l) =>
+			validPreviewId(l.id) &&
+			validPreviewId(l.enrollmentId) &&
+			validPreviewAmount(l.amountKrw) &&
+			typeof l.studentName === 'string' &&
+			l.studentName.trim().length > 0 &&
+			typeof l.courseName === 'string' &&
+			l.courseName.trim().length > 0
+	);
+	const stored = db
+		.prepare(
+			`
    SELECT id,amount_krw AS amountKrw,deposited_at AS depositedAt,memo,external_ref AS externalRef
    FROM deposits WHERE academy_id=? AND status='unmatched' ORDER BY deposited_at DESC,id
   `
-			)
-			.all(actor.academyId) as PreviewDeposit[];
-		const references = db
-			.prepare(
-				`
+		)
+		.all(actor.academyId) as PreviewDeposit[];
+	const references = db
+		.prepare(
+			`
    SELECT external_ref AS ref,COUNT(*) AS count FROM deposits
    WHERE academy_id=? AND external_ref IS NOT NULL GROUP BY external_ref
   `
-			)
-			.all(actor.academyId) as { ref: string; count: number }[];
-		const counts = new Map(references.map((r) => [r.ref, r.count]));
-		const stubCounts = new Map<string, number>();
-		for (const row of stubs)
-			stubCounts.set(row.externalId, (stubCounts.get(row.externalId) ?? 0) + 1);
-		const raw = [
-			...stored.map((row) => ({ ...row, source: 'stored' as const })),
-			...stubs.map((row) => ({
-				id: row.externalId,
-				amountKrw: row.amountKrw,
-				depositedAt: row.depositedAt,
-				memo: row.memo,
-				externalRef: row.externalId,
-				source: 'stub' as const
-			}))
-		];
-		const rows: LocalDepositPreviewRow[] = [];
-		const proposals = new Map<LocalDepositPreviewRow, DepositMatchSuggestion>();
-		for (const row of raw) {
-			const validId = validPreviewId(row.id);
-			const validAmount = validPreviewAmount(row.amountKrw);
-			const validDate = validPreviewDate(row.depositedAt);
-			const validMemo =
-				row.memo === null || (typeof row.memo === 'string' && row.memo.length <= 200);
-			const validRef = row.externalRef === null || validPreviewId(row.externalRef, 128);
-			const preview: LocalDepositPreviewRow = {
-				source: row.source,
-				id: validId ? row.id : '',
-				amountKrw: validAmount ? row.amountKrw : null,
-				depositedAt: validDate ? row.depositedAt : null,
-				memo: validMemo ? row.memo : null,
-				externalRef: validRef ? row.externalRef : null,
-				status: 'invalid',
-				candidateCount: 0,
-				suggestion: null
-			};
-			rows.push(preview);
-			if (
-				!validId ||
-				!validAmount ||
-				!validDate ||
-				!validMemo ||
-				!validRef ||
-				(row.source === 'stub' && !validPreviewId(row.id, 128))
-			)
-				continue;
-			const count = row.externalRef === null ? 0 : (counts.get(row.externalRef) ?? 0);
-			if (
-				(row.source === 'stub' && (count > 0 || (stubCounts.get(row.id) ?? 0) > 1)) ||
-				(row.source === 'stored' && count > 1)
-			) {
-				preview.status = 'duplicate';
-				continue;
-			}
-			const candidates = matchingLines.filter((line) => line.amountKrw === row.amountKrw);
-			preview.candidateCount = candidates.length;
-			const suggestion = suggestDepositMatches([row], candidates)[0];
-			if (!suggestion) {
-				preview.status = candidates.length ? 'ambiguous' : 'unmatched';
-				continue;
-			}
-			proposals.set(preview, suggestion);
-		}
-		// A single invoice must never be suggested for competing deposits.
-		const targetCounts = new Map<string, number>();
-		for (const proposal of proposals.values())
-			targetCounts.set(proposal.invoiceLineId, (targetCounts.get(proposal.invoiceLineId) ?? 0) + 1);
-		const suggestions: DepositMatchSuggestion[] = [];
-		for (const [preview, proposal] of proposals) {
-			if (targetCounts.get(proposal.invoiceLineId) !== 1) {
-				preview.status = 'ambiguous';
-				continue;
-			}
-			const line = matchingLines.find((l) => l.id === proposal.invoiceLineId)!;
-			preview.status = 'suggested';
-			preview.suggestion = {
-				invoiceLineId: line.id,
-				confidence: proposal.confidence,
-				studentName: line.studentName,
-				courseName: line.courseName
-			};
-			if (preview.source === 'stored') suggestions.push(proposal);
-		}
-		const validStored = stored.filter((row) =>
-			rows.some((p) => p.source === 'stored' && p.id === row.id && p.status !== 'invalid')
-		);
-		const stubRows = stubs.filter((row) =>
-			rows.some((p) => p.source === 'stub' && p.id === row.externalId && p.status !== 'invalid')
-		);
-		return {
-			enabled: true,
-			rows,
-			matchingLines,
-			pendingDeposits: validStored,
-			suggestions,
-			stubRows
+		)
+		.all(actor.academyId) as { ref: string; count: number }[];
+	const counts = new Map(references.map((r) => [r.ref, r.count]));
+	const stubCounts = new Map<string, number>();
+	for (const row of stubs)
+		stubCounts.set(row.externalId, (stubCounts.get(row.externalId) ?? 0) + 1);
+	const raw = [
+		...stored.map((row) => ({ ...row, source: 'stored' as const })),
+		...stubs.map((row) => ({
+			id: row.externalId,
+			amountKrw: row.amountKrw,
+			depositedAt: row.depositedAt,
+			memo: row.memo,
+			externalRef: row.externalId,
+			source: 'stub' as const
+		}))
+	];
+	const rows: LocalDepositPreviewRow[] = [];
+	const proposals = new Map<LocalDepositPreviewRow, DepositMatchSuggestion>();
+	for (const row of raw) {
+		const validId = validPreviewId(row.id);
+		const validAmount = validPreviewAmount(row.amountKrw);
+		const validDate = validPreviewDate(row.depositedAt);
+		const validMemo = row.memo === null || (typeof row.memo === 'string' && row.memo.length <= 200);
+		const validRef = row.externalRef === null || validPreviewId(row.externalRef, 128);
+		const preview: LocalDepositPreviewRow = {
+			source: row.source,
+			id: validId ? row.id : '',
+			amountKrw: validAmount ? row.amountKrw : null,
+			depositedAt: validDate ? row.depositedAt : null,
+			memo: validMemo ? row.memo : null,
+			externalRef: validRef ? row.externalRef : null,
+			status: 'invalid',
+			candidateCount: 0,
+			matchToken: null,
+			suggestion: null
 		};
-	} finally {
+		rows.push(preview);
+		if (
+			!validId ||
+			!validAmount ||
+			!validDate ||
+			!validMemo ||
+			!validRef ||
+			(row.source === 'stub' && !validPreviewId(row.id, 128))
+		)
+			continue;
+		const count = row.externalRef === null ? 0 : (counts.get(row.externalRef) ?? 0);
+		if (
+			(row.source === 'stub' && (count > 0 || (stubCounts.get(row.id) ?? 0) > 1)) ||
+			(row.source === 'stored' && count > 1)
+		) {
+			preview.status = 'duplicate';
+			continue;
+		}
+		const candidates = matchingLines.filter((line) => line.amountKrw === row.amountKrw);
+		preview.candidateCount = candidates.length;
+		const suggestion = suggestDepositMatches([row], candidates)[0];
+		if (!suggestion) {
+			preview.status = candidates.length ? 'ambiguous' : 'unmatched';
+			continue;
+		}
+		proposals.set(preview, suggestion);
+	}
+	// A single invoice must never be suggested for competing deposits.
+	const targetCounts = new Map<string, number>();
+	for (const proposal of proposals.values())
+		targetCounts.set(proposal.invoiceLineId, (targetCounts.get(proposal.invoiceLineId) ?? 0) + 1);
+	const suggestions: DepositMatchSuggestion[] = [];
+	for (const [preview, proposal] of proposals) {
+		if (targetCounts.get(proposal.invoiceLineId) !== 1) {
+			preview.status = 'ambiguous';
+			continue;
+		}
+		const line = matchingLines.find((l) => l.id === proposal.invoiceLineId)!;
+		preview.status = 'suggested';
+		preview.suggestion = {
+			invoiceLineId: line.id,
+			confidence: proposal.confidence,
+			studentName: line.studentName,
+			courseName: line.courseName
+		};
+		if (preview.source === 'stored') {
+			suggestions.push(proposal);
+			if (
+				preview.candidateCount === 1 &&
+				selected === actor.academyId &&
+				canonicalMatchId(preview.id) &&
+				canonicalMatchId(line.id)
+			) {
+				const dep = stored.find((d) => d.id === preview.id)!;
+				const invoice = confirmationInvoice(db, actor.academyId, line.id);
+				if (invoice && !existingDepositMatch(db, dep.id, line.id))
+					preview.matchToken = depositMatchToken(userId, actor.academyId, dep, invoice);
+			}
+		}
+	}
+	const validStored = stored.filter((row) =>
+		rows.some((p) => p.source === 'stored' && p.id === row.id && p.status !== 'invalid')
+	);
+	const stubRows = stubs.filter((row) =>
+		rows.some((p) => p.source === 'stub' && p.id === row.externalId && p.status !== 'invalid')
+	);
+	return {
+		enabled: true,
+		rows,
+		matchingLines,
+		pendingDeposits: validStored,
+		suggestions,
+		stubRows
+	};
+}
+
+function canonicalMatchId(value: string): boolean {
+	return /^[A-Za-z0-9_-]{1,256}$/.test(value);
+}
+
+export function simulationDepositMatchScope(userId: string, academyId: string): string {
+	return createHash('sha256')
+		.update(JSON.stringify(['deposit-match-v1', academyId, userId]))
+		.digest('hex');
+}
+
+type ConfirmationInvoice = {
+	id: string;
+	enrollmentId: string;
+	studentId: string;
+	courseId: string;
+	studentName: string;
+	courseName: string;
+	amountKrw: number;
+	status: string;
+};
+
+function confirmationInvoice(db: DatabaseSync, academyId: string, id: string) {
+	return db
+		.prepare(
+			`
+		SELECT i.id,i.enrollment_id AS enrollmentId,i.student_id AS studentId,e.course_id AS courseId,
+			s.name AS studentName,c.name AS courseName,i.amount_krw AS amountKrw,i.status
+		FROM invoices i
+		JOIN enrollments e ON e.id=i.enrollment_id AND e.academy_id=i.academy_id AND e.student_id=i.student_id
+		JOIN students s ON s.id=i.student_id AND s.academy_id=i.academy_id
+		JOIN courses c ON c.id=e.course_id AND c.academy_id=i.academy_id
+		WHERE i.academy_id=? AND i.id=?
+	`
+		)
+		.get(academyId, id) as ConfirmationInvoice | undefined;
+}
+
+function depositMatchToken(
+	userId: string,
+	academyId: string,
+	deposit: PreviewDeposit,
+	invoice: ConfirmationInvoice
+): string {
+	return createHash('sha256')
+		.update(
+			JSON.stringify([
+				'deposit-match-state-v1',
+				academyId,
+				userId,
+				deposit.id,
+				deposit.amountKrw,
+				deposit.depositedAt,
+				deposit.memo,
+				deposit.externalRef,
+				invoice.id,
+				invoice.enrollmentId,
+				invoice.studentId,
+				invoice.courseId,
+				invoice.studentName,
+				invoice.courseName,
+				invoice.amountKrw
+			])
+		)
+		.digest('hex');
+}
+
+function existingDepositMatch(db: DatabaseSync, depositId: string, invoiceId: string): boolean {
+	return Boolean(
+		db
+			.prepare('SELECT 1 FROM deposit_matches WHERE deposit_id=? OR invoice_id=?')
+			.get(depositId, invoiceId)
+	);
+}
+
+/** Explicit, full-amount local confirmation only. Preview tokens are state checks, not authorization. */
+export function simulationConfirmDeposit(
+	userId: string,
+	selected: string | null | undefined,
+	scope: string,
+	token: string,
+	depositId: string,
+	invoiceId: string,
+	stubs: PreviewStub[]
+): 'ok' | 'forbidden' | 'conflict' {
+	const db = getDatabase();
+	db.exec('BEGIN IMMEDIATE');
+	try {
+		const confirm = () => {
+			const actor =
+				typeof selected === 'string' && selected
+					? selectedSimulationMembership(userId, selected)
+					: null;
+			if (
+				!actor ||
+				!['academy_admin', 'office'].includes(actor.role) ||
+				scope !== simulationDepositMatchScope(userId, actor.academyId)
+			)
+				return 'forbidden' as const;
+			const academyId = actor.academyId;
+			const flag = db
+				.prepare('SELECT billing_auto_import AS enabled FROM academy_flags WHERE academy_id=?')
+				.get(academyId) as { enabled: number } | undefined;
+			if (flag && flag.enabled !== 1) return 'forbidden' as const;
+			if (
+				!canonicalMatchId(depositId) ||
+				!canonicalMatchId(invoiceId) ||
+				!/^[a-f0-9]{64}$/.test(token)
+			)
+				return 'conflict' as const;
+			const dep = db
+				.prepare(
+					`SELECT id,amount_krw AS amountKrw,deposited_at AS depositedAt,
+				memo,external_ref AS externalRef,status FROM deposits WHERE academy_id=? AND id=?`
+				)
+				.get(academyId, depositId) as (PreviewDeposit & { status: string }) | undefined;
+			const inv = confirmationInvoice(db, academyId, invoiceId);
+			if (
+				!dep ||
+				!inv ||
+				!validPreviewAmount(dep.amountKrw) ||
+				!validPreviewDate(dep.depositedAt) ||
+				(dep.memo !== null && (typeof dep.memo !== 'string' || dep.memo.length > 200)) ||
+				(dep.externalRef !== null && !validPreviewId(dep.externalRef, 128)) ||
+				!validPreviewAmount(inv.amountKrw) ||
+				inv.amountKrw !== dep.amountKrw ||
+				token !== depositMatchToken(userId, academyId, dep, inv)
+			)
+				return 'conflict' as const;
+			if (dep.externalRef !== null) {
+				const n = db
+					.prepare('SELECT COUNT(*) AS n FROM deposits WHERE academy_id=? AND external_ref=?')
+					.get(academyId, dep.externalRef) as { n: number };
+				if (n.n !== 1) return 'conflict' as const;
+			}
+			const paidAt = new Date(dep.depositedAt).toISOString();
+			const prior = db
+				.prepare(
+					`SELECT academy_id AS academyId,invoice_id AS invoiceId,payment_id AS paymentId,
+				match_token AS token,matched_by_user_id AS actor FROM deposit_matches WHERE deposit_id=?`
+				)
+				.get(depositId) as
+				| { academyId: string; invoiceId: string; paymentId: string; token: string; actor: string }
+				| undefined;
+			const receipts = db
+				.prepare(
+					`SELECT id,academy_id AS academyId,amount_krw AS amountKrw,paid_at AS paidAt,
+				method,recorded_by_user_id AS actor FROM payments WHERE invoice_id=?`
+				)
+				.all(invoiceId) as {
+				id: string;
+				academyId: string;
+				amountKrw: number;
+				paidAt: string;
+				method: string;
+				actor: string;
+			}[];
+			if (prior) {
+				const payment = receipts[0];
+				return prior.academyId === academyId &&
+					prior.invoiceId === invoiceId &&
+					prior.token === token &&
+					prior.actor === userId &&
+					dep.status === 'matched' &&
+					inv.status === 'paid' &&
+					receipts.length === 1 &&
+					payment.id === prior.paymentId &&
+					payment.academyId === academyId &&
+					payment.amountKrw === dep.amountKrw &&
+					payment.paidAt === paidAt &&
+					payment.method === 'bank_import' &&
+					payment.actor === userId
+					? ('ok' as const)
+					: ('conflict' as const);
+			}
+			if (
+				dep.status !== 'unmatched' ||
+				inv.status !== 'open' ||
+				receipts.length ||
+				existingDepositMatch(db, depositId, invoiceId)
+			)
+				return 'conflict' as const;
+			const preview = readSimulationDepositPreview(db, userId, selected, stubs);
+			const candidate = preview.rows.find((r) => r.source === 'stored' && r.id === depositId);
+			if (
+				!candidate ||
+				candidate.status !== 'suggested' ||
+				candidate.candidateCount !== 1 ||
+				candidate.suggestion?.invoiceLineId !== invoiceId ||
+				candidate.matchToken !== token
+			)
+				return 'conflict' as const;
+			const paymentId = 'payment-' + randomUUID();
+			db.prepare(
+				'INSERT INTO payments (id,academy_id,invoice_id,amount_krw,paid_at,method,recorded_by_user_id) VALUES (?,?,?,?,?,?,?)'
+			).run(paymentId, academyId, invoiceId, dep.amountKrw, paidAt, 'bank_import', userId);
+			if (
+				db
+					.prepare(
+						"UPDATE invoices SET status='paid' WHERE academy_id=? AND id=? AND status='open' AND amount_krw=?"
+					)
+					.run(academyId, invoiceId, dep.amountKrw).changes !== 1
+			)
+				throw new Error('invoice confirmation failed');
+			if (
+				db
+					.prepare(
+						"UPDATE deposits SET status='matched' WHERE academy_id=? AND id=? AND status='unmatched'"
+					)
+					.run(academyId, depositId).changes !== 1
+			)
+				throw new Error('deposit confirmation failed');
+			db.prepare(
+				'INSERT INTO deposit_matches(deposit_id,academy_id,invoice_id,payment_id,match_token,matched_by_user_id,matched_at) VALUES (?,?,?,?,?,?,?)'
+			).run(depositId, academyId, invoiceId, paymentId, token, userId, new Date().toISOString());
+			return 'ok' as const;
+		};
+		const result = confirm();
 		db.exec('COMMIT');
+		return result;
+	} catch (error) {
+		db.exec('ROLLBACK');
+		throw error;
 	}
 }
 
