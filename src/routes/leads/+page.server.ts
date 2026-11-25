@@ -14,7 +14,11 @@ import {
 import type { Actions, PageServerLoad } from './$types';
 import { isSqliteSimulationMode } from '$lib/server/simulation-mode';
 import { validDirectoryFields } from '$lib/server/sqlite-student-scope';
-import { simulationCreateLead, simulationLeads } from '$lib/simulation/sqlite';
+import {
+	simulationCreateLead,
+	simulationLeads,
+	simulationPublicApplyAcademy
+} from '$lib/simulation/sqlite';
 import { sqliteLeadStatusAction } from '$lib/server/sqlite-lead-status';
 import { sqliteLeadConvertAction } from '$lib/server/sqlite-lead-convert';
 
@@ -76,7 +80,9 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 			statusFilter,
 			statusOptions: [...LEAD_STATUSES],
 			academyIdHex: scoped.academyId,
-			applyUrl: null,
+			applyUrl: simulationPublicApplyAcademy(scoped.academyId)
+				? `${url.origin}/apply?a=${encodeURIComponent(scoped.academyId)}`
+				: null,
 			localRegistrationOnly: true,
 			statusForms: scoped.statusForms,
 			conversionForms: scoped.conversionForms,

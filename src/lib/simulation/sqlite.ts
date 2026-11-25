@@ -1781,6 +1781,61 @@ function validLeadText(value: string, max: number, required: boolean) {
 	);
 }
 
+/** Only public identity fields; no actor-selected academy or demo fallback. */
+export function simulationPublicApplyAcademy(academyId: string) {
+	if (!validScopedLeadId(academyId)) return null;
+	return (
+		(getDatabase()
+			.prepare(
+				"SELECT id AS academyId,name AS academyName FROM academies WHERE id=? AND status IN ('active','trial')"
+			)
+			.get(academyId) as { academyId: string; academyName: string } | undefined) ?? null
+	);
+}
+
+/** Public application: recheck eligibility in the same transaction as the single Lead insert. */
+export function simulationCreatePublicLead(
+	academyId: string,
+	studentName: string,
+	guardianName: string,
+	phone: string,
+	memo: string
+): 'ok' | 'missing' | 'invalid' {
+	const db = getDatabase();
+	db.exec('BEGIN IMMEDIATE');
+	try {
+		if (!simulationPublicApplyAcademy(academyId)) {
+			db.exec('ROLLBACK');
+			return 'missing';
+		}
+		if (
+			!validLeadText(studentName, 120, true) ||
+			!validLeadText(guardianName, 120, true) ||
+			!/^010[0-9]{8}$/.test(phone) ||
+			!validLeadText(memo, 500, false)
+		) {
+			db.exec('ROLLBACK');
+			return 'invalid';
+		}
+		db.prepare(
+			"INSERT INTO leads (id,academy_id,student_name,guardian_name,phone,memo,source,status,created_at) VALUES (?,?,?,?,?,?,'web','new',?)"
+		).run(
+			`lead-${randomUUID()}`,
+			academyId,
+			studentName,
+			guardianName,
+			phone,
+			memo || null,
+			new Date().toISOString()
+		);
+		db.exec('COMMIT');
+		return 'ok';
+	} catch (error) {
+		db.exec('ROLLBACK');
+		throw error;
+	}
+}
+
 /** Registration only, not student conversion or enrollment. */
 export function simulationCreateLead(
 	userId: string,

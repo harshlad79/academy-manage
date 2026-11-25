@@ -8,8 +8,13 @@ import { resolveActiveAcademyContext, simulationRouteAllowed } from '$lib/server
 import { load, actions } from '../../routes/leads/+page.server';
 import { load as detail, actions as detailActions } from '../../routes/leads/[id]/+page.server';
 import { load as applyLoad, actions as applyActions } from '../../routes/apply/+page.server';
+import { handle } from '../../hooks.server';
 import { load as layout } from '../../routes/+layout.server';
 
+vi.mock('$lib/server/auth', () => ({
+	isMockAuthMode: () => true,
+	getAuth: () => ({ api: { getSession: async () => ({ user: null, session: null }) } })
+}));
 vi.mock('$lib/server/simulation-mode', () => ({ isSqliteSimulationMode: () => true }));
 vi.mock('$lib/server/db', () => ({
 	default: () => {
@@ -116,7 +121,7 @@ describe('SQLite scoped consultation listing and staff registration', () => {
 		expect(await list(actor, 'new')).toMatchObject({
 			academyIdHex: branch,
 			localRegistrationOnly: true,
-			applyUrl: null,
+			applyUrl: 'http://localhost/apply?a=r35-branch',
 			leads: [
 				{
 					id: 'r35-local',
@@ -308,11 +313,11 @@ describe('SQLite scoped consultation listing and staff registration', () => {
 		expect(await list(actor, 'new')).toMatchObject({ leads: expect.any(Array) });
 		expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
 	});
-	it('keeps public apply closed and denies malformed conversion and status requests', async () => {
+	it('denies malformed conversion and status requests and missing public target', async () => {
 		const actor = await context();
 		const before = snapshot();
 		expect(simulationRouteAllowed(demo, 'academy_admin', '/leads/[id]')).toBe(true);
-		expect(simulationRouteAllowed(demo, 'academy_admin', '/apply')).toBe(false);
+		expect(simulationRouteAllowed(null, null, '/apply')).toBe(true);
 		await expect(
 			detail({ locals: actor, params: { id: 'r35-foreign' } } as Parameters<typeof detail>[0])
 		).rejects.toMatchObject({ status: 404 });
@@ -336,19 +341,217 @@ describe('SQLite scoped consultation listing and staff registration', () => {
 			).toMatchObject({ status: 400 });
 		}
 		await expect(
-			applyLoad({ url: new URL('http://localhost/apply?a=r35-branch') } as Parameters<
+			applyLoad({ url: new URL('http://localhost/apply?a=missing') } as Parameters<
 				typeof applyLoad
 			>[0])
-		).rejects.toMatchObject({ status: 403 });
+		).rejects.toMatchObject({ status: 404 });
 		const apply = applyActions.default!;
 		expect(
 			await apply({
+				url: new URL('http://localhost/apply'),
 				request: new Request('http://localhost/apply', {
 					method: 'POST',
 					body: new URLSearchParams({ ...fields, academyId: branch })
 				})
 			} as Parameters<typeof apply>[0])
-		).toMatchObject({ status: 403 });
+		).toMatchObject({ status: 400 });
 		expect(snapshot()).toEqual(before);
+	});
+});
+
+const anonymous: App.Locals = {
+	user: null,
+	session: null,
+	academyMembership: null,
+	simulationAcademyId: null
+};
+async function publicLoad(target: string) {
+	return applyLoad({ url: new URL('http://localhost/apply' + target) } as Parameters<
+		typeof applyLoad
+	>[0]);
+}
+async function publicAct(
+	target: string,
+	values: Record<string, string> | FormData,
+	locals = anonymous
+) {
+	const url = new URL('http://localhost/apply' + target);
+	const action = applyActions.default!;
+	return action({
+		url,
+		locals,
+		request: new Request(url, {
+			method: 'POST',
+			body: values instanceof FormData ? values : new URLSearchParams(values)
+		})
+	} as Parameters<typeof action>[0]);
+}
+describe('R39 public application', () => {
+	it('admits only the exact public form and success through the anonymous hook; no private navigation', async () => {
+		for (const route of [
+			'/apply',
+			'/apply/success',
+			'/leads',
+			'/leads/[id]',
+			'/apply/other',
+			'/students'
+		]) {
+			const event = {
+				locals: {},
+				route: { id: route },
+				url: new URL('http://localhost' + route),
+				request: new Request('http://localhost' + route),
+				cookies: { get: () => undefined }
+			};
+			const resolve = vi.fn(async () => new Response('fixture'));
+			const invocation = handle({ event, resolve } as unknown as Parameters<typeof handle>[0]);
+			if (route === '/apply' || route === '/apply/success') {
+				expect((await invocation).status).toBe(200);
+				expect(resolve).toHaveBeenCalledTimes(1);
+			} else {
+				await expect(invocation).rejects.toMatchObject({ status: 403 });
+				expect(resolve).not.toHaveBeenCalled();
+			}
+		}
+		const actor = await context(branch, 'parent-kim');
+		for (const path of ['/apply', '/apply/success']) {
+			expect(
+				await layout({ locals: actor, url: new URL('http://localhost' + path) } as Parameters<
+					typeof layout
+				>[0])
+			).toMatchObject({ user: null, academyRole: null, navLinks: [], academySwitcher: null });
+		}
+		await expect(list(anonymous)).rejects.toMatchObject({ status: 401 });
+	});
+	it('resolves only the public target and creates one web/new Lead, independent of actor selection', async () => {
+		expect(await publicLoad('?a=' + branch)).toEqual({
+			academyId: branch,
+			academyName: 'R35 Branch'
+		});
+		const actor = await context(demo, 'r35-admin');
+		const before = snapshot();
+		await expect(
+			publicAct(
+				'?a=' + branch,
+				{ ...fields, academyId: branch, studentName: 'R39 synthetic applicant' },
+				actor
+			)
+		).rejects.toMatchObject({ status: 303, location: '/apply/success' });
+		const after = snapshot();
+		const row = db
+			.prepare("SELECT * FROM leads WHERE student_name='R39 synthetic applicant'")
+			.get();
+		expect(row).toMatchObject({
+			academy_id: branch,
+			source: 'web',
+			status: 'new',
+			student_id: null,
+			converted_at: null,
+			enrolled_at: null,
+			phone: '01000000041',
+			guardian_name: 'R35 synthetic guardian',
+			memo: 'R35 synthetic memo'
+		});
+		expect(after.leads).toHaveLength(before.leads.length + 1);
+		expect(
+			after.leads.filter(
+				(r) => (r as Record<string, unknown>).id !== (row as Record<string, unknown>).id
+			)
+		).toEqual(before.leads);
+		expect({ ...after, leads: before.leads }).toEqual(before);
+		expect(JSON.stringify(await list(actor))).not.toContain('R39 synthetic applicant');
+		expect(JSON.stringify(await list(await context()))).toContain('R39 synthetic applicant');
+		expect(await list(actor)).toMatchObject({ applyUrl: 'http://localhost/apply?a=academy-demo' });
+		const b = snapshot();
+		await expect(
+			publicAct('?a=' + demo, {
+				...fields,
+				academyId: demo,
+				studentName: 'R39 anonymous applicant',
+				memo: ''
+			})
+		).rejects.toMatchObject({ status: 303 });
+		expect(
+			db
+				.prepare(
+					"SELECT academy_id,source,status,memo FROM leads WHERE student_name='R39 anonymous applicant'"
+				)
+				.get()
+		).toMatchObject({ academy_id: demo, source: 'web', status: 'new', memo: null });
+		expect(snapshot().leads).toHaveLength(b.leads.length + 1);
+		expect({ ...snapshot(), leads: b.leads }).toEqual(b);
+	});
+	it('rejects missing, duplicate, forged, invalid and inactive targets and invalid fields without writes', async () => {
+		db.exec("UPDATE academies SET status='inactive' WHERE id='r35-branch'");
+		try {
+			const before = snapshot();
+			await expect(publicLoad('?a=' + branch)).rejects.toMatchObject({ status: 404 });
+			expect(await publicAct('?a=' + branch, { ...fields, academyId: branch })).toMatchObject({
+				status: 400
+			});
+			expect(snapshot()).toEqual(before);
+		} finally {
+			db.exec("UPDATE academies SET status='active' WHERE id='r35-branch'");
+		}
+		const before = snapshot();
+		for (const query of ['', '?a=missing', '?a=%20' + branch, '?a=' + branch + '&a=' + demo]) {
+			await expect(publicLoad(query)).rejects.toMatchObject({ status: 404 });
+			expect(await publicAct(query, { ...fields, academyId: branch })).toMatchObject({
+				status: 400
+			});
+		}
+		const valid = { ...fields, academyId: branch };
+		const patches: Record<string, string>[] = [
+			{ academyId: demo },
+			{ academyId: '' },
+			{ studentName: '' },
+			{ guardianName: ' ' },
+			{ studentName: 'x'.repeat(121) },
+			{ guardianName: 'x'.repeat(121) },
+			{ phone: '123' },
+			{ memo: 'x'.repeat(501) },
+			{ status: 'converted' },
+			{ source: 'staff' },
+			{ studentId: 'forged' },
+			{ leadId: 'forged' },
+			{ createdByUserId: 'forged' }
+		];
+		for (const patch of patches)
+			expect(await publicAct('?a=' + branch, { ...valid, ...patch })).toMatchObject({
+				status: 400
+			});
+		const duplicate = new FormData();
+		for (const [k, v] of Object.entries(valid)) duplicate.append(k, v);
+		duplicate.append('academyId', branch);
+		expect(await publicAct('?a=' + branch, duplicate)).toMatchObject({ status: 400 });
+		duplicate.delete('academyId');
+		duplicate.append('academyId', branch);
+		duplicate.set('memo', new Blob(['fixture']), 'fixture.txt');
+		expect(await publicAct('?a=' + branch, duplicate)).toMatchObject({ status: 400 });
+		expect(snapshot()).toEqual(before);
+	});
+	it('preserves existing public trial eligibility and rolls back failed inserts', async () => {
+		db.exec("UPDATE academies SET status='trial' WHERE id='r35-branch'");
+		try {
+			expect(await publicLoad('?a=' + branch)).toEqual({
+				academyId: branch,
+				academyName: 'R35 Branch'
+			});
+		} finally {
+			db.exec("UPDATE academies SET status='active' WHERE id='r35-branch'");
+		}
+		const before = snapshot();
+		db.exec(
+			"CREATE TRIGGER r39_failure BEFORE INSERT ON leads BEGIN SELECT RAISE(ABORT,'fixture rejection'); END"
+		);
+		try {
+			expect(await publicAct('?a=' + branch, { ...fields, academyId: branch })).toMatchObject({
+				status: 500
+			});
+			expect(snapshot()).toEqual(before);
+		} finally {
+			db.exec('DROP TRIGGER r39_failure');
+		}
+		expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
 	});
 });

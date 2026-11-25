@@ -8,6 +8,8 @@ import { normalizeInvitePhone } from '$lib/server/models/academy-invite';
 import { Lead } from '$lib/server/models/lead';
 import type { Actions, PageServerLoad } from './$types';
 import { isSqliteSimulationMode } from '$lib/server/simulation-mode';
+import { validDirectoryFields } from '$lib/server/sqlite-student-scope';
+import { simulationPublicApplyAcademy, simulationCreatePublicLead } from '$lib/simulation/sqlite';
 
 export type ApplyFormValues = {
 	studentName: string;
@@ -71,21 +73,62 @@ function validateApplyInput(values: ApplyFormValues):
 	};
 }
 
+function sqliteApplyTarget(url: URL) {
+	const ids = url.searchParams.getAll('a');
+	return ids.length === 1 ? ids[0] : '';
+}
+
 export const load: PageServerLoad = async ({ url }) => {
 	const academyIdHex = url.searchParams.get('a')?.trim() ?? '';
-	if (isSqliteSimulationMode()) error(403, 'SQLite 공개 신청은 아직 지원하지 않습니다.');
+	if (isSqliteSimulationMode()) {
+		const academy = simulationPublicApplyAcademy(sqliteApplyTarget(url));
+		if (!academy) error(404, '학원을 찾을 수 없습니다.');
+		return academy;
+	}
 	const academy = await findApplyAcademy(academyIdHex);
 	if (!academy) error(404, '학원을 찾을 수 없습니다.');
 	return academy;
 };
 
 export const actions: Actions = {
-	default: async ({ request }) => {
+	default: async ({ request, url }) => {
 		const fd = await request.formData();
 		const academyIdHex = formStr(fd, 'academyId');
 		const values = readFormValues(fd);
-		if (isSqliteSimulationMode())
-			return fail(403, { error: 'SQLite 공개 신청은 아직 지원하지 않습니다.' });
+		if (isSqliteSimulationMode()) {
+			const target = sqliteApplyTarget(url);
+			if (
+				!validDirectoryFields(fd, ['academyId', 'studentName', 'guardianName', 'phone', 'memo']) ||
+				fd.get('academyId') !== target ||
+				!target
+			)
+				return fail(400, { error: '신청 링크 또는 입력 항목이 올바르지 않습니다.' });
+			const academy = simulationPublicApplyAcademy(target);
+			if (!academy)
+				return fail(400, { error: '유효하지 않은 학원입니다. 링크를 다시 확인해 주세요.' });
+			const validated = validateApplyInput(values);
+			if (!validated.ok) return fail(400, { error: validated.error, values, ...academy });
+			try {
+				const result = simulationCreatePublicLead(
+					target,
+					validated.fields.studentName,
+					validated.fields.guardianName,
+					validated.fields.phone,
+					validated.fields.memo ?? ''
+				);
+				if (result === 'missing')
+					return fail(400, { error: '유효하지 않은 학원입니다. 링크를 다시 확인해 주세요.' });
+				if (result === 'invalid')
+					return fail(400, { error: '신청 입력 항목이 올바르지 않습니다.', values, ...academy });
+			} catch {
+				return fail(500, {
+					error: '신청 접수에 실패했습니다. 잠시 후 다시 시도해 주세요.',
+					values,
+					...academy
+				});
+			}
+			redirect(303, '/apply/success');
+		}
 
 		const academy = await findApplyAcademy(academyIdHex);
 		if (!academy) {

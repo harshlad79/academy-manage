@@ -256,14 +256,13 @@ export function simulationRouteAllowed(
 	role: AcademyRole | null,
 	route: string | null
 ): boolean {
-	if (route === '/') return true;
+	if (route === '/' || route === '/apply' || route === '/apply/success') return true;
 	if (!academyId || !role) return false;
 	if (route === '/p' || route === '/p/settings' || route === '/p/receipt/[id]')
 		return role === 'parent';
 	if (route === '/settings/academy') return role === 'academy_admin';
 	if (route === '/communications' || route === '/leads' || route === '/leads/[id]')
 		return role === 'academy_admin' || role === 'office';
-	if (route === '/apply') return false;
 	if (route === '/attendance/parent-links/[id]') return role === 'teacher';
 	if (role === 'parent' || route?.startsWith('/p/')) return false;
 	if (route === '/attendance' || route === '/makeups')

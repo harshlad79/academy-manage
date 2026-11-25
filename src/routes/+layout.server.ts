@@ -43,6 +43,16 @@ async function loadAcademySwitcher(locals: App.Locals): Promise<AcademySwitcherD
 
 export const load: LayoutServerLoad = async ({ locals, url }) => {
 	const path = url.pathname;
+	// Public application must not expose a logged-in user's staff context or redirect a parent.
+	if (isSqliteSimulationMode() && (path === '/apply' || path === '/apply/success'))
+		return {
+			user: null,
+			academyRole: null,
+			navLinks: [],
+			portalBrand: null,
+			academySwitcher: null,
+			simulationScopeLimited: false
+		};
 	const portal = path === '/p' || path.startsWith('/p/');
 	const membership = locals.academyMembership ?? null;
 	const academySwitcher = await loadAcademySwitcher(locals);
