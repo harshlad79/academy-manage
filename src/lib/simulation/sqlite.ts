@@ -1772,6 +1772,92 @@ type PreviewDeposit = {
 };
 type PreviewLine = InvoiceLineForMatching;
 
+// A stale form must not stage a feed row into a newly selected academy.
+export function simulationStubImportScope(userId: string, academyId: string): string {
+	return createHash('sha256')
+		.update(JSON.stringify(['stub-import-v1', academyId, userId]))
+		.digest('hex');
+}
+
+/** The transaction argument is the server-generated synthetic feed row, never a client record. */
+export function simulationStageStubDeposit(
+	userId: string,
+	selected: string | null | undefined,
+	scope: string,
+	stub: PreviewStub
+): 'ok' | 'forbidden' | 'invalid' | 'conflict' {
+	const db = getDatabase();
+	db.exec('BEGIN IMMEDIATE');
+	try {
+		const stage = () => {
+			const actor =
+				typeof selected === 'string' && selected
+					? selectedSimulationMembership(userId, selected)
+					: null;
+			if (
+				!actor ||
+				!['academy_admin', 'office'].includes(actor.role) ||
+				scope !== simulationStubImportScope(userId, actor.academyId)
+			)
+				return 'forbidden' as const;
+			const flag = db
+				.prepare('SELECT billing_auto_import AS enabled FROM academy_flags WHERE academy_id=?')
+				.get(actor.academyId) as { enabled: number } | undefined;
+			if (flag && flag.enabled !== 1) return 'forbidden' as const;
+			if (
+				process.env.OPEN_BANKING_ENABLED !== 'true' ||
+				!validPreviewId(stub.externalId, 128) ||
+				!validPreviewAmount(stub.amountKrw) ||
+				!validPreviewDate(stub.depositedAt) ||
+				!stub.depositedAt.endsWith('Z') ||
+				(stub.memo !== null && (typeof stub.memo !== 'string' || stub.memo.length > 200))
+			)
+				return 'invalid' as const;
+			const memo = stub.memo?.trim() || 'open-banking stub';
+			// No uniqueness migration: legacy duplicates remain intact. BEGIN IMMEDIATE serializes
+			// reference lookup and insertion across SQLite writers, including matched history.
+			const prior = db
+				.prepare(
+					'SELECT amount_krw AS amountKrw,deposited_at AS depositedAt,memo,status FROM deposits WHERE academy_id=? AND external_ref=?'
+				)
+				.all(actor.academyId, stub.externalId) as {
+				amountKrw: number;
+				depositedAt: string;
+				memo: string | null;
+				status: string;
+			}[];
+			if (prior.length) {
+				const old = prior[0];
+				return prior.length === 1 &&
+					['unmatched', 'matched'].includes(old.status) &&
+					old.amountKrw === stub.amountKrw &&
+					old.depositedAt === stub.depositedAt &&
+					old.memo === memo
+					? ('ok' as const)
+					: ('conflict' as const);
+			}
+			db.prepare(
+				'INSERT INTO deposits (id,academy_id,amount_krw,deposited_at,memo,external_ref,status) VALUES (?,?,?,?,?,?,?)'
+			).run(
+				'deposit-' + randomUUID(),
+				actor.academyId,
+				stub.amountKrw,
+				stub.depositedAt,
+				memo,
+				stub.externalId,
+				'unmatched'
+			);
+			return 'ok' as const;
+		};
+		const result = stage();
+		db.exec('COMMIT');
+		return result;
+	} catch (error) {
+		db.exec('ROLLBACK');
+		throw error;
+	}
+}
+
 export function simulationDepositPreview(
 	userId: string,
 	selected: string | null | undefined,

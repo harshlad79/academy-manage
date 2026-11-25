@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -5,7 +6,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { render } from 'svelte/server';
 import * as sim from '$lib/simulation/sqlite';
-import { actions, load } from '../../routes/payments/+page.server';
+import { actions, load, type OpenBankingPreviewRow } from '../../routes/payments/+page.server';
 import Page from '../../routes/payments/+page.svelte';
 
 vi.mock('$lib/server/simulation-mode', () => ({ isSqliteSimulationMode: () => true }));
@@ -180,7 +181,7 @@ describe('SQLite scoped bank deposit reconciliation preview', () => {
 		const html = render(Page, { props: { data } as never }).body;
 		expect(html).toContain('입금 매칭 미리보기');
 		expect(html).not.toContain('action="?/matchDeposit"');
-		expect(html).not.toContain('action="?/importOpenBankingStubDeposit"');
+		expect(html).toContain('action="?/importOpenBankingStubDeposit"');
 	});
 	it('makes ambiguous, duplicate, invalid and unmatched cases explicit; excludes partial, paid and corrupt or foreign relationships', async () => {
 		const before = snapshot();
@@ -299,7 +300,7 @@ describe('SQLite scoped bank deposit reconciliation preview', () => {
 			db.exec("INSERT INTO academy_flags VALUES ('academy-demo',1,0,1)");
 		}
 	});
-	it('keeps external import staging and confirmation closed, including malformed or forged input', async () => {
+	it('rejects malformed or forged staging and keeps confirmation closed', async () => {
 		const before = snapshot();
 		for (const action of [actions.importOpenBankingStubDeposit!, actions.matchDeposit!]) {
 			const body = new URLSearchParams({
@@ -318,5 +319,180 @@ describe('SQLite scoped bank deposit reconciliation preview', () => {
 			).toMatchObject({ status: 400 });
 		}
 		expect(snapshot()).toEqual(before);
+	});
+	it('stages only a current server-generated stub, retries without writes and previews stored row', async () => {
+		const data = await page();
+		const row = data!.openBankingPreview.rows.find(
+			(r: OpenBankingPreviewRow) => r.externalId === 'stub-1474242986-1'
+		)!;
+		expect(row).toBeDefined();
+		const scope = (user: string, academy: string) =>
+			createHash('sha256')
+				.update(JSON.stringify(['stub-import-v1', academy, user]))
+				.digest('hex');
+		const body = {
+			externalId: row.externalId,
+			amountKrw: String(row.amountKrw),
+			depositedAt: row.depositedAt,
+			importScope: scope('testuser', a)
+		};
+		const submit = (fields = body, l = locals()) =>
+			actions.importOpenBankingStubDeposit!({
+				locals: l,
+				request: new Request('http://localhost/payments', {
+					method: 'POST',
+					body: new URLSearchParams(fields)
+				})
+			} as Parameters<NonNullable<typeof actions.importOpenBankingStubDeposit>>[0]);
+		const before = snapshot();
+		try {
+			expect(await submit()).toMatchObject({ success: true });
+			const after = snapshot();
+			expect(after.deposits).toHaveLength(before.deposits.length + 1);
+			expect(after.deposits).toEqual(
+				expect.arrayContaining([
+					expect.objectContaining({
+						academy_id: a,
+						external_ref: row.externalId,
+						amount_krw: row.amountKrw,
+						deposited_at: row.depositedAt,
+						status: 'unmatched'
+					})
+				])
+			);
+			expect({ ...after, deposits: before.deposits }).toEqual(before);
+			expect(await submit()).toMatchObject({ success: true });
+			expect(snapshot()).toEqual(after);
+			expect(
+				await submit({ ...body, importScope: scope('r28-office', a) }, locals('r28-office'))
+			).toMatchObject({ success: true });
+			expect(snapshot()).toEqual(after);
+			expect(await page()).toMatchObject({
+				localDepositPreview: {
+					rows: expect.arrayContaining([
+						expect.objectContaining({
+							source: 'stored',
+							externalRef: row.externalId,
+							status: 'suggested'
+						}),
+						expect.objectContaining({ source: 'stub', id: row.externalId, status: 'duplicate' })
+					])
+				}
+			});
+			expect(await submit({ ...body, amountKrw: '1' })).toMatchObject({ status: 400 });
+			expect(snapshot()).toEqual(after);
+			expect(
+				await submit({ ...body, importScope: scope('r28-foreign', b) }, locals('r28-foreign', b))
+			).toMatchObject({ success: true });
+			expect(
+				db.prepare('SELECT COUNT(*) AS n FROM deposits WHERE external_ref=?').get(row.externalId)
+			).toMatchObject({ n: 2 });
+			db.prepare("UPDATE deposits SET status='matched' WHERE academy_id=? AND external_ref=?").run(
+				a,
+				row.externalId
+			);
+			const matched = snapshot();
+			expect(await submit()).toMatchObject({ success: true });
+			expect(snapshot()).toEqual(matched);
+		} finally {
+			db.prepare('DELETE FROM deposits WHERE external_ref=?').run(row.externalId);
+		}
+	});
+	it('denies stale scope, revoked membership, disabled flags and conflicting existing records atomically', async () => {
+		const row = (await page())!.openBankingPreview.rows.find(
+			(r: OpenBankingPreviewRow) => r.externalId === 'stub-1474242986-1'
+		)!;
+		const scope = (user: string, academy: string) =>
+			createHash('sha256')
+				.update(JSON.stringify(['stub-import-v1', academy, user]))
+				.digest('hex');
+		const body = {
+			externalId: row.externalId,
+			amountKrw: String(row.amountKrw),
+			depositedAt: row.depositedAt,
+			importScope: scope('testuser', a)
+		};
+		const submit = (fields = body, l = locals()) =>
+			actions.importOpenBankingStubDeposit!({
+				locals: l,
+				request: new Request('http://localhost/payments', {
+					method: 'POST',
+					body: new URLSearchParams(fields)
+				})
+			} as Parameters<NonNullable<typeof actions.importOpenBankingStubDeposit>>[0]);
+		const before = snapshot();
+		expect(await submit({ ...body, importScope: scope('testuser', b) })).toMatchObject({
+			status: 403
+		});
+		expect(await submit(body, locals('testuser', b, true))).toMatchObject({ status: 403 });
+		expect(await submit(body, locals('r28-teacher', a, true))).toMatchObject({ status: 403 });
+		expect(await submit({ ...body, externalId: 'forged' })).toMatchObject({ status: 400 });
+		expect(await submit({ ...body, depositedAt: '2026-02-31T12:00:00.000Z' })).toMatchObject({
+			status: 400
+		});
+		expect(await submit({ ...body, amountKrw: '1e3' })).toMatchObject({ status: 400 });
+		expect(snapshot()).toEqual(before);
+		db.exec(
+			"INSERT INTO memberships(user_id,academy_id,role) VALUES ('testuser','r28-b','academy_admin')"
+		);
+		try {
+			const dual = snapshot();
+			expect(await submit(body, locals('testuser', b))).toMatchObject({ status: 403 });
+			expect(snapshot()).toEqual(dual);
+		} finally {
+			db.exec("DELETE FROM memberships WHERE user_id='testuser' AND academy_id='r28-b'");
+		}
+		const office = locals('r28-office');
+		db.exec("DELETE FROM memberships WHERE user_id='r28-office'");
+		try {
+			expect(await submit({ ...body, importScope: scope('r28-office', a) }, office)).toMatchObject({
+				status: 403
+			});
+		} finally {
+			db.exec(
+				"INSERT INTO memberships(user_id,academy_id,role) VALUES ('r28-office','academy-demo','office')"
+			);
+		}
+		try {
+			for (const flag of [0, 2]) {
+				db.prepare('UPDATE academy_flags SET billing_auto_import=? WHERE academy_id=?').run(
+					flag,
+					a
+				);
+				const blocked = snapshot();
+				expect(await submit()).toMatchObject({ status: 403 });
+				expect(snapshot()).toEqual(blocked);
+			}
+		} finally {
+			db.exec("UPDATE academy_flags SET billing_auto_import=1 WHERE academy_id='academy-demo'");
+		}
+		vi.stubEnv('OPEN_BANKING_ENABLED', 'false');
+		try {
+			expect(await submit()).toMatchObject({ status: 400 });
+		} finally {
+			vi.stubEnv('OPEN_BANKING_ENABLED', 'true');
+		}
+		const first = (await page())!.openBankingPreview.rows.find(
+			(r: OpenBankingPreviewRow) => r.externalId === 'stub-1474242986-0'
+		)!;
+		const conflict = snapshot();
+		expect(
+			await submit({
+				...body,
+				externalId: first.externalId,
+				amountKrw: String(first.amountKrw),
+				depositedAt: first.depositedAt
+			})
+		).toMatchObject({ status: 409 });
+		expect(snapshot()).toEqual(conflict);
+		db.exec(
+			"CREATE TRIGGER r30_abort BEFORE INSERT ON deposits BEGIN SELECT RAISE(ABORT,'fixture failure'); END"
+		);
+		try {
+			expect(await submit()).toMatchObject({ status: 503 });
+			expect(snapshot()).toEqual(conflict);
+		} finally {
+			db.exec('DROP TRIGGER r30_abort');
+		}
 	});
 });

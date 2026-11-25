@@ -298,8 +298,8 @@
 					입금 매칭 미리보기
 				</h2>
 				<p class="mt-1 text-sm text-gray-600">
-					SQLite 시뮬레이션 · 저장된 미매칭 입금 및 합성 오픈뱅킹 입금의 조회 전용 제안입니다. 은행
-					연결, 가져오기 저장 및 수납 확정은 지원하지 않습니다.
+					SQLite 시뮬레이션 · 저장된 미매칭 입금 및 합성 오픈뱅킹 입금의 조회 전용 제안입니다. 합성
+					입금만 미매칭으로 등록할 수 있습니다. 실제 은행 연결 및 수납 확정은 지원하지 않습니다.
 				</p>
 				{#if !data.localDepositPreview.enabled}
 					<p class="mt-3 text-sm text-gray-600" role="status">
@@ -336,6 +336,21 @@
 									<p class="mt-1">잘못된 입금 정보 — 제안 없음</p>
 								{:else}
 									<p class="mt-1">동일 금액의 매칭 가능한 미납 청구가 없습니다.</p>
+								{/if}
+								{#if data.localDepositPreview.importScope && row.source === 'stub' && row.status !== 'invalid' && row.status !== 'duplicate' && row.amountKrw !== null && row.depositedAt}
+									<form method="POST" action="?/importOpenBankingStubDeposit" class="mt-2">
+										<input type="hidden" name="externalId" value={row.id} />
+										<input type="hidden" name="amountKrw" value={String(row.amountKrw)} />
+										<input type="hidden" name="depositedAt" value={row.depositedAt} />
+										<input
+											type="hidden"
+											name="importScope"
+											value={data.localDepositPreview.importScope}
+										/>
+										<button type="submit" class="rounded border px-2 py-1 text-xs"
+											>합성 입금 미매칭 등록</button
+										>
+									</form>
 								{/if}
 							</li>
 						{/each}

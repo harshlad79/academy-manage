@@ -41,6 +41,8 @@ import { isSqliteSimulationMode } from '$lib/server/simulation-mode';
 import {
 	simulationCreateDeposit,
 	simulationDepositPreview,
+	simulationStubImportScope,
+	simulationStageStubDeposit,
 	simulationCreateInvoice,
 	simulationFinanceActor,
 	simulationReceiptScope,
@@ -217,7 +219,16 @@ export const load: PageServerLoad = async ({ url, locals }) => {
 			defaultDueDate: formatSeoulDateString(),
 			dbError: null as string | null,
 			billingAutoImport: preview.enabled,
-			localDepositPreview: { enabled: preview.enabled, rows: preview.rows },
+			localDepositPreview: {
+				enabled: preview.enabled,
+				rows: preview.rows,
+				importScope:
+					preview.enabled &&
+					process.env.OPEN_BANKING_ENABLED === 'true' &&
+					locals.simulationAcademyId === actor.academyId
+						? simulationStubImportScope(locals.user!.id, actor.academyId)
+						: null
+			},
 			matchingLines: preview.matchingLines,
 			pendingDeposits: preview.pendingDeposits,
 			autoMatchSuggestions: preview.suggestions,
@@ -696,8 +707,60 @@ export const actions: Actions = {
 	},
 
 	importOpenBankingStubDeposit: async ({ request, locals }) => {
-		if (isSqliteSimulationMode())
-			return fail(400, { error: 'SQLite 시뮬레이션에서 아직 지원하지 않는 작업입니다.' });
+		if (isSqliteSimulationMode()) {
+			const rg = gateFinanceAction(locals);
+			if (!rg.ok) return failFromGate(rg);
+			if (process.env.OPEN_BANKING_ENABLED !== 'true')
+				return fail(400, { error: '오픈뱅킹 스텁이 비활성화되어 있습니다.' });
+			const data = await request.formData();
+			const fields = ['externalId', 'amountKrw', 'depositedAt', 'importScope'];
+			if (
+				Array.from(data.keys()).some((key) => !fields.includes(key)) ||
+				fields.some((key) => data.getAll(key).length !== 1 || typeof data.get(key) !== 'string')
+			)
+				return fail(400, { error: '입금 등록 요청이 올바르지 않습니다.' });
+			const externalId = data.get('externalId') as string;
+			const amount = data.get('amountKrw') as string;
+			const date = data.get('depositedAt') as string;
+			const scope = data.get('importScope') as string;
+			if (
+				!/^stub-[0-9]+-[0-9]+$/.test(externalId) ||
+				externalId.length > MAX_EXT_REF ||
+				!/^([1-9][0-9]{0,9})$/.test(amount) ||
+				Number(amount) > MAX_AMOUNT ||
+				!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(date) ||
+				!/^[a-f0-9]{64}$/.test(scope)
+			)
+				return fail(400, { error: '입금 등록 요청이 올바르지 않습니다.' });
+			const stub = stubTransactionsForPreviewMonth().find(
+				(row) =>
+					row.externalId === externalId &&
+					String(row.amountKrw) === amount &&
+					row.depositedAt.toISOString() === date
+			);
+			if (!stub) return fail(400, { error: '스텁과 일치하지 않습니다.' });
+			try {
+				const result = simulationStageStubDeposit(
+					locals.user?.id ?? '',
+					locals.simulationAcademyId,
+					scope,
+					{
+						externalId: stub.externalId,
+						amountKrw: stub.amountKrw,
+						depositedAt: stub.depositedAt.toISOString(),
+						memo: stub.memo ?? null
+					}
+				);
+				if (result === 'forbidden') return fail(403, { error: '입금 등록 권한이 없습니다.' });
+				if (result === 'invalid')
+					return fail(400, { error: '입금 등록 요청이 올바르지 않습니다.' });
+				if (result === 'conflict')
+					return fail(409, { error: '기존 거래 참조와 일치하지 않습니다.' });
+				return { success: true as const };
+			} catch {
+				return fail(503, { error: '입금 등록을 완료하지 못했습니다.' });
+			}
+		}
 		const rg = gateFinanceAction(locals);
 		if (!rg.ok) return failFromGate(rg);
 		if (process.env.OPEN_BANKING_ENABLED !== 'true') {
