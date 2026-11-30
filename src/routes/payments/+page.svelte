@@ -798,22 +798,24 @@
 												푸시
 											</button>
 										</form>
-										<form
-											method="POST"
-											action="?/delete"
-											use:enhance={({ cancel }) => {
-												if (recoveryBlocked || !confirm('미납 청구를 삭제할까요?')) cancel();
-											}}
-										>
-											<input type="hidden" name="id" value={row.id} />
-											<button
-												type="submit"
-												disabled={recoveryBlocked}
-												class="text-sm font-medium text-red-600 hover:text-red-800 disabled:opacity-50"
+										{#if !('canDelete' in row) || row.canDelete === 1}
+											<form
+												method="POST"
+												action="?/delete"
+												use:enhance={({ cancel }) => {
+													if (recoveryBlocked || !confirm('미납 청구를 삭제할까요?')) cancel();
+												}}
 											>
-												삭제
-											</button>
-										</form>
+												<input type="hidden" name="id" value={row.id} />
+												<button
+													type="submit"
+													disabled={recoveryBlocked}
+													class="text-sm font-medium text-red-600 hover:text-red-800 disabled:opacity-50"
+												>
+													삭제
+												</button>
+											</form>
+										{/if}
 									{:else}
 										<span class="text-xs text-gray-400">—</span>
 									{/if}

@@ -298,3 +298,145 @@ describe('partial receipt aggregate and transaction boundaries', () => {
 		expect(denied.status).toBe(403);
 	});
 });
+
+describe('SQLite unpaid invoice deletion', () => {
+	function snapshot() {
+		const tables = db
+			.prepare(
+				"SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
+			)
+			.all() as { name: string }[];
+		return Object.fromEntries(
+			tables.map(({ name }) => [
+				name,
+				db.prepare('SELECT * FROM "' + name + '" ORDER BY rowid').all()
+			])
+		);
+	}
+	function remove(actor: App.Locals, fields: Record<string, string> | URLSearchParams) {
+		const action = actions.delete!;
+		return action({
+			locals: actor,
+			request: new Request('http://localhost/payments?/delete', {
+				method: 'POST',
+				body: new URLSearchParams(fields)
+			})
+		} as Parameters<typeof action>[0]);
+	}
+	function selected(id: string | null, academy: string | null = 'academy-demo') {
+		return { ...locals(id), simulationAcademyId: academy };
+	}
+	it('deletes only the selected unpaid invoice for authorized finance roles', async () => {
+		for (const actor of ['testuser', 'office-test', 'superadmin']) {
+			const id = 'r4-delete-' + actor;
+			invoice(id);
+			const before = snapshot();
+			expect((await read(actor))?.rows.find((r: { id: string }) => r.id === id)).toMatchObject({
+				canDelete: 1
+			});
+			expect(await remove(selected(actor), { id })).toMatchObject({ success: true });
+			expect(snapshot()).toEqual({
+				...before,
+				invoices: before.invoices.filter((r) => r.id !== id)
+			});
+			expect(await remove(selected(actor), { id })).toMatchObject({ status: 404 });
+		}
+	});
+	it('denies missing, foreign, forged, revoked or stale actor scope without writes', async () => {
+		invoice('r4-local');
+		invoice('r4-foreign', true);
+		const before = snapshot();
+		expect(await remove(selected(null), { id: 'r4-local' })).toMatchObject({ status: 401 });
+		for (const actor of [
+			selected('teacher-demo'),
+			selected('parent-kim'),
+			{
+				...selected('teacher-demo'),
+				academyMembership: { role: 'academy_admin' as const, linkedTeacherId: null }
+			},
+			{
+				...selected('office-test'),
+				academyMembership: { role: 'super_admin' as const, linkedTeacherId: null }
+			},
+			selected('testuser', null),
+			selected('testuser', 'academy-foreign')
+		]) {
+			expect(await remove(actor, { id: 'r4-local' })).toMatchObject({ status: 403 });
+		}
+		expect(await remove(selected('testuser'), { id: 'r4-foreign' })).toEqual(
+			await remove(selected('testuser'), { id: 'r4-absent' })
+		);
+		expect(
+			await remove(selected('foreign-admin', 'academy-foreign'), { id: 'r4-local' })
+		).toMatchObject({ status: 404 });
+		const stale = selected('office-test');
+		db.exec(
+			"UPDATE memberships SET role='teacher' WHERE user_id='office-test' AND academy_id='academy-demo'"
+		);
+		try {
+			expect(await remove(stale, { id: 'r4-local' })).toMatchObject({ status: 403 });
+		} finally {
+			db.exec(
+				"UPDATE memberships SET role='office' WHERE user_id='office-test' AND academy_id='academy-demo'"
+			);
+		}
+		expect(snapshot()).toEqual(before);
+	});
+	it('preserves paid, partially received and inconsistent referenced invoices', async () => {
+		for (const id of ['r4-paid', 'r4-partial', 'r4-foreign-ref', 'r4-match']) invoice(id);
+		expect(await pay('testuser', 'r4-paid')).toMatchObject({ success: true });
+		expect(await pay('testuser', 'r4-partial', '1000', 'r4-partial-key')).toMatchObject({
+			success: true
+		});
+		db.prepare(
+			"INSERT INTO payments(id,academy_id,invoice_id,amount_krw,paid_at,method,recorded_by_user_id) VALUES (?,?,?,0,?,'manual',?)"
+		).run('r4-ref', 'academy-foreign', 'r4-foreign-ref', '2026-01-01', 'foreign-admin');
+		db.prepare(
+			"INSERT INTO deposits(id,academy_id,amount_krw,deposited_at,status) VALUES (?,?,1,?,'matched')"
+		).run('r4-deposit', 'academy-demo', '2026-01-01');
+		db.prepare(
+			'INSERT INTO deposit_matches(deposit_id,academy_id,invoice_id,payment_id,match_token,matched_by_user_id,matched_at) VALUES (?,?,?,?,?,?,?)'
+		).run('r4-deposit', 'academy-demo', 'r4-match', 'r4-ref', 'fixture', 'testuser', '2026-01-01');
+		const before = snapshot();
+		const data = await read('testuser');
+		for (const id of ['r4-paid', 'r4-partial', 'r4-foreign-ref', 'r4-match']) {
+			expect(data?.rows.find((r: { id: string }) => r.id === id)).toMatchObject({ canDelete: 0 });
+			expect(await remove(selected('testuser'), { id })).toMatchObject({ status: 400 });
+			expect(snapshot()).toEqual(before);
+		}
+	});
+	it('rejects malformed or duplicated form input without writes', async () => {
+		invoice('r4-invalid');
+		const before = snapshot();
+		const invalidFields: (Record<string, string> | URLSearchParams)[] = [
+			{},
+			{ id: '' },
+			{ id: 'x'.repeat(257) },
+			{ id: ' r4-invalid' },
+			{ id: 'r4-invalid', academyId: 'academy-demo' },
+			new URLSearchParams([
+				['id', 'r4-invalid'],
+				['id', 'r4-local']
+			])
+		];
+		for (const fields of invalidFields) {
+			expect(await remove(selected('testuser'), fields)).toMatchObject({ status: 400 });
+		}
+		expect(snapshot()).toEqual(before);
+	});
+	it('rolls back on a failed delete trigger', async () => {
+		invoice('r4-rollback');
+		const before = snapshot();
+		db.exec(
+			"CREATE TRIGGER r4_fail_delete AFTER DELETE ON invoices WHEN OLD.id='r4-rollback' BEGIN SELECT RAISE(ABORT,'fixture rollback'); END"
+		);
+		try {
+			expect(await remove(selected('testuser'), { id: 'r4-rollback' })).toMatchObject({
+				status: 500
+			});
+			expect(snapshot()).toEqual(before);
+		} finally {
+			db.exec('DROP TRIGGER r4_fail_delete');
+		}
+	});
+});

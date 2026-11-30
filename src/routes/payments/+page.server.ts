@@ -47,6 +47,7 @@ import {
 	simulationStubImportScope,
 	simulationStageStubDeposit,
 	simulationCreateInvoice,
+	simulationDeleteUnpaidInvoice,
 	simulationFinanceActor,
 	simulationReceiptScope,
 	simulationReceiptStatus,
@@ -1005,10 +1006,35 @@ export const actions: Actions = {
 	},
 
 	delete: async ({ request, locals }) => {
-		if (isSqliteSimulationMode())
-			return fail(400, { error: 'SQLite 시뮬레이션에서 아직 지원하지 않는 작업입니다.' });
 		const rg = gateFinanceAction(locals);
 		if (!rg.ok) return failFromGate(rg);
+		if (isSqliteSimulationMode()) {
+			let data: FormData;
+			try {
+				data = await request.formData();
+			} catch {
+				return fail(400, { error: '잘못된 청구 ID입니다.' });
+			}
+			const id = data.get('id');
+			if (typeof id !== 'string' || [...data.entries()].length !== 1)
+				return fail(400, { error: '잘못된 청구 ID입니다.' });
+			try {
+				const result = simulationDeleteUnpaidInvoice(
+					locals.user!.id,
+					locals.simulationAcademyId,
+					rg.membership.role,
+					id
+				);
+				if (result === 'forbidden') return fail(403, { error: '수납 권한이 없습니다.' });
+				if (result === 'invalid') return fail(400, { error: '잘못된 청구 ID입니다.' });
+				if (result === 'missing') return fail(404, { error: '청구를 찾지 못했습니다.' });
+				if (result === 'conflict')
+					return fail(400, { error: '수납·입금 매칭 기록이 없는 미납 청구만 삭제할 수 있습니다.' });
+				return { success: true as const };
+			} catch {
+				return fail(500, { error: '청구를 삭제하지 못했습니다.' });
+			}
+		}
 		let academyId;
 		try {
 			({ academyId } = await withAcademyScope());

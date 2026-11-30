@@ -2389,6 +2389,11 @@ export function simulationConvertLead(
 	}
 }
 
+// Keep payment history and bank-match provenance even for inconsistent legacy records.
+const deletableInvoice = `i.status='open'
+	AND NOT EXISTS (SELECT 1 FROM payments p WHERE p.invoice_id=i.id)
+	AND NOT EXISTS (SELECT 1 FROM deposit_matches m WHERE m.invoice_id=i.id)`;
+
 export function simulationPaymentsData(statusFilter = '', academyId = 'academy-demo') {
 	ensureSimulationSeed();
 	const db = getDatabase();
@@ -2399,7 +2404,7 @@ export function simulationPaymentsData(statusFilter = '', academyId = 'academy-d
 		.all(academyId) as Array<{ id: string; label: string }>;
 	const rows = db
 		.prepare(
-			`SELECT i.id, i.amount_krw AS amountKrw, i.status, i.student_id AS studentId, s.name AS studentName, c.name AS courseName, '수강료' AS description, date('now') AS dueDate, CASE WHEN i.status = 'paid' THEN totals.lastPaidAt ELSE NULL END AS paidAt, COALESCE(totals.received,0) AS receivedKrw, CASE WHEN i.status = 'paid' THEN 0 ELSE MAX(0,i.amount_krw - COALESCE(totals.received,0)) END AS remainingKrw FROM invoices i JOIN students s ON s.id = i.student_id AND s.academy_id = i.academy_id LEFT JOIN enrollments e ON e.id = i.enrollment_id AND e.academy_id = i.academy_id LEFT JOIN courses c ON c.id = e.course_id AND c.academy_id = i.academy_id LEFT JOIN (SELECT academy_id, invoice_id, SUM(amount_krw) AS received, MAX(paid_at) AS lastPaidAt FROM payments GROUP BY academy_id,invoice_id) totals ON totals.academy_id = i.academy_id AND totals.invoice_id = i.id WHERE i.academy_id = ? AND (? = '' OR i.status = ?) ORDER BY i.id DESC`
+			`SELECT i.id, i.amount_krw AS amountKrw, i.status, (${deletableInvoice}) AS canDelete, i.student_id AS studentId, s.name AS studentName, c.name AS courseName, '수강료' AS description, date('now') AS dueDate, CASE WHEN i.status = 'paid' THEN totals.lastPaidAt ELSE NULL END AS paidAt, COALESCE(totals.received,0) AS receivedKrw, CASE WHEN i.status = 'paid' THEN 0 ELSE MAX(0,i.amount_krw - COALESCE(totals.received,0)) END AS remainingKrw FROM invoices i JOIN students s ON s.id = i.student_id AND s.academy_id = i.academy_id LEFT JOIN enrollments e ON e.id = i.enrollment_id AND e.academy_id = i.academy_id LEFT JOIN courses c ON c.id = e.course_id AND c.academy_id = i.academy_id LEFT JOIN (SELECT academy_id, invoice_id, SUM(amount_krw) AS received, MAX(paid_at) AS lastPaidAt FROM payments GROUP BY academy_id,invoice_id) totals ON totals.academy_id = i.academy_id AND totals.invoice_id = i.id WHERE i.academy_id = ? AND (? = '' OR i.status = ?) ORDER BY i.id DESC`
 		)
 		.all(academyId, statusFilter, statusFilter) as Array<{
 		id: string;
@@ -2407,6 +2412,7 @@ export function simulationPaymentsData(statusFilter = '', academyId = 'academy-d
 		receivedKrw: number;
 		remainingKrw: number;
 		status: 'open' | 'paid';
+		canDelete: number;
 		studentId: string;
 		studentName: string;
 		courseName: string;
@@ -3112,6 +3118,35 @@ export function simulationFinanceActor(userId: string, selected?: string | null)
 	return actor && ['academy_admin', 'office', 'super_admin'].includes(actor.role)
 		? { academyId: actor.academyId, role: actor.role }
 		: null;
+}
+
+export function simulationDeleteUnpaidInvoice(
+	userId: string,
+	selected: string | null | undefined,
+	expectedRole: string,
+	id: string
+): 'ok' | 'forbidden' | 'invalid' | 'missing' | 'conflict' {
+	if (!userId || !selected) return 'forbidden';
+	if (!validPreviewId(id)) return 'invalid';
+	const db = getDatabase();
+	db.exec('BEGIN IMMEDIATE');
+	try {
+		const actor = simulationFinanceActor(userId, selected);
+		if (!actor || actor.role !== expectedRole) return 'forbidden';
+		const result = db
+			.prepare(`DELETE FROM invoices AS i WHERE i.id=? AND i.academy_id=? AND ${deletableInvoice}`)
+			.run(id, actor.academyId);
+		if (result.changes !== 1) {
+			const exists = db
+				.prepare('SELECT 1 FROM invoices WHERE id=? AND academy_id=?')
+				.get(id, actor.academyId);
+			return exists ? 'conflict' : 'missing';
+		}
+		db.exec('COMMIT');
+		return 'ok';
+	} finally {
+		if (db.isTransaction) db.exec('ROLLBACK');
+	}
 }
 
 export function simulationReceiptScope(userId: string, academyId: string): string {
