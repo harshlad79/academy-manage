@@ -425,6 +425,24 @@ export function simulationMemberships(userId: string): SimulationMembership[] {
 	return readSimulationMemberships(userId);
 }
 
+// Notice-only lookup. Never restore an expired staff membership to the work context.
+export function simulationExpiredStaffRole(
+	userId: string,
+	academyId: string
+): 'academy_admin' | 'office' | 'teacher' | null {
+	if (!userId || !academyId) return null;
+	const row = getDatabase()
+		.prepare(
+			"SELECT m.role,a.trial_ends_at FROM memberships m JOIN users u ON u.id=m.user_id JOIN academies a ON a.id=m.academy_id WHERE m.user_id=? AND m.academy_id=? AND m.role IN ('academy_admin','office','teacher') AND a.status='trial' AND a.trial_ends_at IS NOT NULL"
+		)
+		.get(userId, academyId) as
+		| { role: 'academy_admin' | 'office' | 'teacher'; trial_ends_at: string }
+		| undefined;
+	if (!row) return null;
+	const end = Date.parse(row.trial_ends_at);
+	return !Number.isFinite(end) || end < Date.now() ? row.role : null;
+}
+
 function selectedSimulationMembership(
 	userId: string,
 	selected?: string | null

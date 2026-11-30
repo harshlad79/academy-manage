@@ -8,22 +8,10 @@ import {
 } from '$lib/server/active-academy';
 import { navLinksForRole, NAV_LINK_SQLITE_ACADEMY_SETTINGS } from '$lib/server/rbac';
 import type { LayoutServerLoad } from './$types';
+import { isTrialExpiredRedirectExcluded } from '$lib/server/academy-trial';
 import { isSqliteSimulationMode } from '$lib/server/simulation-mode';
 
 export type { AcademySwitcherData };
-
-/** Task 4: trial 만료 시 staff 차단 redirect 제외 경로 */
-function isTrialExpiredRedirectExcluded(path: string): boolean {
-	if (path === '/trial-expired') return true;
-	if (path === '/academy-inquiry' || path.startsWith('/academy-inquiry/')) return true;
-	if (path === '/apply' || path.startsWith('/apply/')) return true;
-	if (path.startsWith('/auth/')) return true;
-	if (path.startsWith('/invite/')) return true;
-	if (path === '/platform' || path.startsWith('/platform/')) return true;
-	if (path === '/p' || path.startsWith('/p/')) return true;
-	if (path === '/settings' || path.startsWith('/settings/')) return true;
-	return false;
-}
 
 async function loadAcademySwitcher(locals: App.Locals): Promise<AcademySwitcherData | null> {
 	if (!locals.user) return null;
