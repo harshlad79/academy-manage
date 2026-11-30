@@ -86,11 +86,16 @@
 			<a href={resolve('/attendance')} class="mt-4 block rounded border bg-white p-4">출결 →</a>
 		{/if}
 		{#if data.navLinks.some((link) => link.href === '/makeups')}
-			<a href={resolve('/makeups')} class="mt-4 block rounded border bg-white p-4">보강 →</a>
+			<a href={resolve('/makeups')} class="mt-4 block rounded border bg-white p-4"
+				>보강 기록 {data.makeupSessionCount.toLocaleString('ko-KR')}건 · 보강 →</a
+			>
 		{/if}
 		{#if data.navLinks.some((link) => link.href === '/payments')}
 			<a href={resolve('/payments')} class="mt-4 block rounded border bg-white p-4"
-				>미납 청구 {data.openInvoiceCount}건 · 합계 {won(data.openInvoiceTotalKrw)} · 수납 →</a
+				>미납 청구 {data.openInvoiceCount}건 · 합계 {won(data.openInvoiceTotalKrw)}
+				{#if data.unmatchedDepositCount > 0}
+					· 미매칭 입금 {data.unmatchedDepositCount.toLocaleString('ko-KR')}건{/if}
+				· 수납 →</a
 			>
 		{/if}
 	{:else}

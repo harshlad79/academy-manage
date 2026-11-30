@@ -42,6 +42,11 @@ beforeAll(() => {
 	INSERT INTO makeup_sessions(id,enrollment_id,session_date,description) VALUES ('demo-own','enrollment-1','2026-01-01','Own'),('demo-repeat-makeup','demo-repeat','2026-01-02','Own'),('demo-other-makeup','demo-other-enroll','2026-01-01','Other'),('demo-bad-student','demo-cross-student','2026-01-01','Corrupt'),('demo-bad-course','demo-cross-course','2026-01-01','Corrupt'),('demo-bad-teacher','demo-cross-teacher-enroll','2026-01-01','Corrupt'),('branch-own','branch-a-enroll','2026-01-01','Own'),('branch-other-makeup','branch-c-enroll','2026-01-01','Other'),('branch-bad-student','branch-cross-student','2026-01-01','Corrupt'),('branch-bad-course','branch-cross-course','2026-01-01','Corrupt'),('branch-bad-teacher','branch-cross-teacher-enroll','2026-01-01','Corrupt'),('foreign-makeup','foreign-enroll','2026-01-01','Foreign'),('orphan-makeup','unknown','2026-01-01','Orphan');
 	INSERT INTO invoices(id,academy_id,enrollment_id,student_id,amount_krw,status) VALUES ('branch-invoice','branch','branch-a-enroll','branch-a',987654,'open'),('foreign-invoice','foreign','foreign-enroll','foreign-student',123456,'open');
 	INSERT INTO deposits(id,academy_id,amount_krw,deposited_at,status) VALUES ('demo-deposit','academy-demo',222222,'2026-01-01','unmatched');
+	INSERT INTO academies(id,name,status) VALUES ('empty-dash','Empty dashboard','active');
+	INSERT INTO memberships(user_id,academy_id,role) VALUES ('testuser','empty-dash','academy_admin'),('office-dash','empty-dash','office'),('superadmin','empty-dash','super_admin');
+	INSERT INTO deposits(id,academy_id,amount_krw,deposited_at,status) VALUES ('demo-matched','academy-demo',200,'2026-01-01','matched'),('branch-pending1','branch',300,'2026-01-01','unmatched'),('branch-pending2','branch',400,'2026-01-02','unmatched'),('branch-matched','branch',500,'2026-01-01','matched'),('foreign-pending','foreign',600,'2026-01-01','unmatched');
+	INSERT INTO makeup_sessions(id,enrollment_id,session_date,description) VALUES ('demo-unassigned-makeup','demo-unassigned-enroll','2026-01-01','Unassigned valid');
+
 	`);
 });
 afterAll(() => {
@@ -256,6 +261,107 @@ describe('SQLite assigned teacher dashboard', () => {
 			studentCount: 2,
 			courseCount: 1
 		});
+		expect(snapshot()).toEqual(before);
+	});
+});
+
+describe('SQLite elevated staff dashboard aggregate counts', () => {
+	it('counts only unmatched deposits and valid makeup chains in the selected academy for each elevated role', async () => {
+		const before = snapshot();
+		for (const [academy, deposits, makeups, amount] of [
+			['academy-demo', 1, 4, 180000],
+			['branch', 2, 2, 987654],
+			['empty-dash', 0, 0, 0]
+		] as const) {
+			for (const id of ['testuser', 'office-dash', 'superadmin']) {
+				expect(await dashboard(await context(id, academy))).toMatchObject({
+					unmatchedDepositCount: deposits,
+					makeupSessionCount: makeups,
+					openInvoiceCount: amount ? 1 : 0,
+					openInvoiceTotalKrw: amount,
+					sqliteTeacherDashboard: false,
+					dbError: null
+				});
+			}
+		}
+		expect(snapshot()).toEqual(before);
+	});
+	it('uses current deposit status without modifying any data during dashboard reads', async () => {
+		db.exec("UPDATE deposits SET status='matched' WHERE id='branch-pending1'");
+		try {
+			const before = snapshot();
+			expect(await dashboard(await context('testuser', 'branch'))).toMatchObject({
+				unmatchedDepositCount: 1,
+				makeupSessionCount: 2
+			});
+			expect(await dashboard(await context('testuser', 'academy-demo'))).toMatchObject({
+				unmatchedDepositCount: 1,
+				makeupSessionCount: 4
+			});
+			expect(snapshot()).toEqual(before);
+		} finally {
+			db.exec("UPDATE deposits SET status='unmatched' WHERE id='branch-pending1'");
+		}
+	});
+	it('renders existing widgets for elevated staff in both academies and leaves teacher and parent finance hidden', async () => {
+		const before = snapshot();
+		for (const id of ['testuser', 'office-dash', 'superadmin']) {
+			const demo = await html(await context(id, 'academy-demo'));
+			expect(demo).toContain('미매칭 입금 1건');
+			expect(demo).toMatch(/보강 기록<\/p>\s*<p[^>]*>\s*4\s*<\/p>/);
+			const branch = await html(await context(id, 'branch'));
+			expect(branch).toContain('미매칭 입금 2건');
+			expect(branch).toContain('보강 기록 2건');
+			const blank = await html(await context(id, 'empty-dash'));
+			expect(blank).not.toContain('미매칭 입금');
+			expect(blank).toContain('보강 기록 0건');
+		}
+		for (const academy of ['academy-demo', 'branch']) {
+			const teacher = await context('teacher-demo', academy);
+			expect(await dashboard(teacher)).toMatchObject({
+				unmatchedDepositCount: 0,
+				makeupSessionCount: academy === 'academy-demo' ? 2 : 1
+			});
+			expect(await html(teacher)).not.toContain('미매칭 입금');
+			expect(await dashboard(await context('parent-kim', academy))).toMatchObject(empty);
+		}
+		expect(snapshot()).toEqual(before);
+	});
+	it('denies stale role, foreign selection and expired staff while retaining existing super-admin exception', async () => {
+		const before = snapshot();
+		const admin = await context('testuser', 'branch');
+		const office = await context('office-dash', 'branch');
+		const superadmin = await context('superadmin', 'branch');
+		for (const locals of [
+			{ ...admin, user: null },
+			{ ...admin, simulationAcademyId: null },
+			{ ...admin, simulationAcademyId: 'foreign' },
+			{ ...admin, academyMembership: { role: 'office' as const, linkedTeacherId: null } },
+			{ ...admin, user: { ...admin.user!, id: 'teacher-demo' } }
+		]) {
+			expect(await dashboard(locals)).toMatchObject(empty);
+		}
+		db.exec(
+			"UPDATE academies SET status='trial',trial_ends_at='2000-01-01T00:00:00Z' WHERE id='branch'"
+		);
+		try {
+			const expired = snapshot();
+			for (const locals of [
+				admin,
+				office,
+				await context('testuser', 'branch'),
+				await context('office-dash', 'branch')
+			]) {
+				expect(await dashboard(locals)).toMatchObject(empty);
+			}
+			expect(await dashboard(superadmin)).toMatchObject({
+				unmatchedDepositCount: 2,
+				makeupSessionCount: 2
+			});
+			expect(snapshot()).toEqual(expired);
+		} finally {
+			db.exec("UPDATE academies SET status='active',trial_ends_at=NULL WHERE id='branch'");
+		}
 		expect(snapshot()).toEqual(before);
 	});
 });

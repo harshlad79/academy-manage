@@ -525,8 +525,12 @@ export function simulationDashboard(academyId: string) {
 		enrollmentCount: count('enrollments'),
 		openInvoiceCount: invoice.count,
 		openInvoiceTotalKrw: invoice.total,
-		unmatchedDepositCount: 0,
-		makeupSessionCount: 0,
+		unmatchedDepositCount: (
+			db
+				.prepare("SELECT COUNT(*) AS count FROM deposits WHERE academy_id=? AND status='unmatched'")
+				.get(academyId) as { count: number }
+		).count,
+		makeupSessionCount: countScopedMakeups(db, [academyId, 0, null]),
 		teacherCount: count('teachers'),
 		dbError: null as string | null
 	};
@@ -1753,6 +1757,21 @@ function makeupMember(scope: SimulationMakeupScope | null | undefined) {
 	return scope?.userId && scope.academyId ? attendanceMember(scope) : null;
 }
 
+function countScopedMakeups(
+	db: DatabaseSync,
+	params: ReturnType<typeof makeupScopeParams>
+): number {
+	return (
+		db
+			.prepare(
+				`SELECT COUNT(*) AS count FROM makeup_sessions m
+		JOIN enrollments e ON e.id=m.enrollment_id ${makeupEnrollmentJoins}
+		WHERE ${makeupEnrollmentPredicate}`
+			)
+			.get(...params) as { count: number }
+	).count;
+}
+
 // The dashboard uses the same persisted membership and enrollment scope as attendance/makeup.
 export function simulationTeacherDashboard(scope: SimulationAttendanceScope) {
 	if (!scope.userId || !scope.academyId || scope.role !== 'teacher') return null;
@@ -1776,14 +1795,11 @@ export function simulationTeacherDashboard(scope: SimulationAttendanceScope) {
 			FROM enrollments e ${makeupEnrollmentJoins} WHERE ${makeupEnrollmentPredicate}`
 			)
 			.get(...params) as { studentCount: number; enrollmentCount: number };
-		const makeup = db
-			.prepare(
-				`SELECT COUNT(*) AS count FROM makeup_sessions m
-			JOIN enrollments e ON e.id=m.enrollment_id ${makeupEnrollmentJoins}
-			WHERE ${makeupEnrollmentPredicate}`
-			)
-			.get(...params) as { count: number };
-		return { ...enrollment, courseCount: courses.count, makeupSessionCount: makeup.count };
+		return {
+			...enrollment,
+			courseCount: courses.count,
+			makeupSessionCount: countScopedMakeups(db, params)
+		};
 	} finally {
 		db.exec('ROLLBACK');
 	}
