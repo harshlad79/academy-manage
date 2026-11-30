@@ -57,6 +57,67 @@ export const load: PageServerLoad = async ({ locals }) => {
 	}
 };
 
+const flagFields = ['billingAutoImport', 'parentPortalEnabled', 'communicationsEnabled'] as const;
+
+async function mutateSqliteAcademy(
+	request: Request,
+	locals: App.Locals,
+	membership: ReturnType<typeof ensurePlatformSuperAdmin>,
+	action: 'active' | 'inactive' | 'flags'
+) {
+	let fd: FormData;
+	try {
+		fd = await request.formData();
+	} catch {
+		return fail(400, { error: '잘못된 학원 입력입니다.' });
+	}
+	const raw = fd.get('academyId');
+	if (
+		!validDirectoryFields(fd, action === 'flags' ? ['academyId', ...flagFields] : ['academyId']) ||
+		typeof raw !== 'string' ||
+		!raw.trim() ||
+		(action === 'flags' && flagFields.some((field) => fd.has(field) && fd.get(field) !== 'on'))
+	)
+		return fail(400, { error: '잘못된 학원 입력입니다.' });
+	const id = raw.trim();
+	const actor = locals.user!.id;
+	let result;
+	try {
+		result =
+			action === 'flags'
+				? simulationUpdateAcademyFlags(
+						actor,
+						locals.simulationAcademyId,
+						membership.role,
+						id,
+						fd.get('billingAutoImport') === 'on',
+						fd.get('parentPortalEnabled') === 'on',
+						fd.get('communicationsEnabled') === 'on'
+					)
+				: simulationUpdateAcademyStatus(
+						actor,
+						locals.simulationAcademyId,
+						membership.role,
+						id,
+						action
+					);
+	} catch {
+		return fail(500, { error: '학원 정보를 변경하지 못했습니다.' });
+	}
+	if (result === 'forbidden') return fail(403, { error: '학원 변경 권한이 없습니다.' });
+	if (result === 'missing') return fail(404, { error: '학원을 찾을 수 없습니다.' });
+	if (result === 'conflict')
+		return fail(400, { error: '비활성(inactive) 학원만 다시 활성화할 수 있습니다.' });
+	if (result === 'invalid')
+		return fail(400, {
+			error:
+				action === 'inactive' && id === 'academy-demo'
+					? '개발 기본 학원(DEV_ACADEMY_ID)은 비활성화할 수 없습니다.'
+					: '잘못된 학원 입력입니다.'
+		});
+	redirect(303, '/platform/academies');
+}
+
 export const actions: Actions = {
 	createAcademy: async ({ request, locals }) => {
 		const membership = ensurePlatformSuperAdmin(locals);
@@ -105,18 +166,11 @@ export const actions: Actions = {
 		redirect(303, '/platform/academies');
 	},
 	deactivateAcademy: async ({ request, locals }) => {
-		ensurePlatformSuperAdmin(locals);
+		const membership = ensurePlatformSuperAdmin(locals);
+		if (isSqliteSimulationMode())
+			return mutateSqliteAcademy(request, locals, membership, 'inactive');
 		const fd = await request.formData();
 		const idRaw = fd.get('academyId')?.toString()?.trim();
-		if (isSqliteSimulationMode() && idRaw) {
-			if (idRaw === 'academy-demo') {
-				return fail(400, { error: '개발 기본 학원(DEV_ACADEMY_ID)은 비활성화할 수 없습니다.' });
-			}
-			if (!simulationUpdateAcademyStatus(idRaw, 'inactive')) {
-				return fail(404, { error: '학원을 찾을 수 없습니다.' });
-			}
-			redirect(303, '/platform/academies');
-		}
 		if (!idRaw || !isOidHex(idRaw)) return fail(400, { error: '잘못된 학원 ID입니다.' });
 		const id = new Types.ObjectId(idRaw);
 		if (id.equals(getDefaultAcademyId())) {
@@ -127,22 +181,10 @@ export const actions: Actions = {
 		redirect(303, '/platform/academies');
 	},
 	updateFlags: async ({ request, locals }) => {
-		ensurePlatformSuperAdmin(locals);
+		const membership = ensurePlatformSuperAdmin(locals);
+		if (isSqliteSimulationMode()) return mutateSqliteAcademy(request, locals, membership, 'flags');
 		const fd = await request.formData();
 		const idRaw = fd.get('academyId')?.toString()?.trim();
-		if (isSqliteSimulationMode() && idRaw) {
-			if (
-				!simulationUpdateAcademyFlags(
-					idRaw,
-					fd.get('billingAutoImport') === 'on',
-					fd.get('parentPortalEnabled') === 'on',
-					fd.get('communicationsEnabled') === 'on'
-				)
-			) {
-				return fail(404, { error: '학원을 찾을 수 없습니다.' });
-			}
-			redirect(303, '/platform/academies');
-		}
 		if (!idRaw || !isOidHex(idRaw)) return fail(400, { error: '잘못된 학원 ID입니다.' });
 		const id = new Types.ObjectId(idRaw);
 		await connectDB();
@@ -159,17 +201,10 @@ export const actions: Actions = {
 		redirect(303, '/platform/academies');
 	},
 	reactivateAcademy: async ({ request, locals }) => {
-		ensurePlatformSuperAdmin(locals);
+		const membership = ensurePlatformSuperAdmin(locals);
+		if (isSqliteSimulationMode()) return mutateSqliteAcademy(request, locals, membership, 'active');
 		const fd = await request.formData();
 		const idRaw = fd.get('academyId')?.toString()?.trim();
-		if (isSqliteSimulationMode() && idRaw) {
-			const academy = simulationAcademiesData().rows.find((r) => r.id === idRaw);
-			if (!academy) return fail(404, { error: '학원을 찾을 수 없습니다.' });
-			if (academy.status !== 'inactive')
-				return fail(400, { error: '비활성(inactive) 학원만 다시 활성화할 수 있습니다.' });
-			simulationUpdateAcademyStatus(idRaw, 'active');
-			redirect(303, '/platform/academies');
-		}
 		if (!idRaw || !isOidHex(idRaw)) return fail(400, { error: '잘못된 학원 ID입니다.' });
 		const id = new Types.ObjectId(idRaw);
 		await connectDB();

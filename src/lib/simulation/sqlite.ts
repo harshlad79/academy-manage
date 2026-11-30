@@ -4047,31 +4047,78 @@ export function simulationCreateAcademy(
 	}
 }
 
-export function simulationUpdateAcademyStatus(id: string, status: 'active' | 'inactive'): boolean {
-	ensureSimulationSeed();
-	return (
-		getDatabase().prepare('UPDATE academies SET status = ? WHERE id = ?').run(status, id).changes >
-		0
-	);
+export function simulationUpdateAcademyStatus(
+	userId: string,
+	selected: string | null | undefined,
+	expectedRole: SimulationRole,
+	id: string,
+	status: 'active' | 'inactive'
+): 'ok' | 'forbidden' | 'invalid' | 'missing' | 'conflict' {
+	if (selected !== 'academy-demo' || expectedRole !== 'super_admin' || !userId) return 'forbidden';
+	if (typeof id !== 'string' || !id.trim() || !['active', 'inactive'].includes(status))
+		return 'invalid';
+	const db = getDatabase();
+	db.exec('BEGIN IMMEDIATE');
+	try {
+		const actor = selectedSimulationMembership(userId, selected);
+		if (!actor || actor.role !== 'super_admin') return 'forbidden';
+		if (status === 'inactive' && id === 'academy-demo') return 'invalid';
+		const academy = db.prepare('SELECT status FROM academies WHERE id=?').get(id);
+		if (!academy) return 'missing';
+		if (status === 'active' && academy.status !== 'inactive') return 'conflict';
+		const updated = db.prepare('UPDATE academies SET status=? WHERE id=?').run(status, id);
+		if (updated.changes !== 1) throw new Error('Academy status update did not affect one row');
+		db.exec('COMMIT');
+		return 'ok';
+	} finally {
+		if (db.isTransaction) db.exec('ROLLBACK');
+	}
 }
 
 export function simulationUpdateAcademyFlags(
+	userId: string,
+	selected: string | null | undefined,
+	expectedRole: SimulationRole,
 	id: string,
 	billingAutoImport: boolean,
 	parentPortalEnabled: boolean,
 	communicationsEnabled: boolean
-): boolean {
-	ensureSimulationSeed();
+): 'ok' | 'forbidden' | 'invalid' | 'missing' {
+	if (selected !== 'academy-demo' || expectedRole !== 'super_admin' || !userId) return 'forbidden';
+	if (
+		typeof id !== 'string' ||
+		!id.trim() ||
+		[billingAutoImport, parentPortalEnabled, communicationsEnabled].some(
+			(v) => typeof v !== 'boolean'
+		)
+	)
+		return 'invalid';
 	const db = getDatabase();
-	if (!db.prepare('SELECT id FROM academies WHERE id = ?').get(id)) return false;
-	db.prepare(
-		`INSERT INTO academy_flags (academy_id, billing_auto_import, parent_portal_enabled, communications_enabled)
-		VALUES (?, ?, ?, ?) ON CONFLICT(academy_id) DO UPDATE SET
-		billing_auto_import = excluded.billing_auto_import,
-		parent_portal_enabled = excluded.parent_portal_enabled,
-		communications_enabled = excluded.communications_enabled`
-	).run(id, Number(billingAutoImport), Number(parentPortalEnabled), Number(communicationsEnabled));
-	return true;
+	db.exec('BEGIN IMMEDIATE');
+	try {
+		const actor = selectedSimulationMembership(userId, selected);
+		if (!actor || actor.role !== 'super_admin') return 'forbidden';
+		if (!db.prepare('SELECT id FROM academies WHERE id = ?').get(id)) return 'missing';
+		const updated = db
+			.prepare(
+				`INSERT INTO academy_flags (academy_id, billing_auto_import, parent_portal_enabled, communications_enabled)
+			VALUES (?, ?, ?, ?) ON CONFLICT(academy_id) DO UPDATE SET
+			billing_auto_import = excluded.billing_auto_import,
+			parent_portal_enabled = excluded.parent_portal_enabled,
+			communications_enabled = excluded.communications_enabled`
+			)
+			.run(
+				id,
+				Number(billingAutoImport),
+				Number(parentPortalEnabled),
+				Number(communicationsEnabled)
+			);
+		if (updated.changes !== 1) throw new Error('Academy flags update did not affect one row');
+		db.exec('COMMIT');
+		return 'ok';
+	} finally {
+		if (db.isTransaction) db.exec('ROLLBACK');
+	}
 }
 
 export function simulationMutateMember(

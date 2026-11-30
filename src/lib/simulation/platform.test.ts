@@ -26,7 +26,15 @@ test('new academy member view reflects its own name, state and memberships', () 
 	const academy = sim
 		.simulationAcademiesData()
 		.rows.find((r) => r.name === 'Platform verification')!;
-	sim.simulationUpdateAcademyStatus(academy.id, 'inactive');
+	expect(
+		sim.simulationUpdateAcademyStatus(
+			'superadmin',
+			'academy-demo',
+			'super_admin',
+			academy.id,
+			'inactive'
+		)
+	).toBe('ok');
 	const data = sim.simulationAcademyMembersData(academy.id)!;
 	expect(data.academyName).toBe('Platform verification');
 	expect(data.academyStatus).toBe('inactive');
@@ -38,14 +46,34 @@ test('saving flags survives reload without reactivating an inactive academy', ()
 	const academy = sim
 		.simulationAcademiesData()
 		.rows.find((r) => r.name === 'Platform verification')!;
-	expect(sim.simulationUpdateAcademyFlags(academy.id, false, true, false)).toBe(true);
+	expect(
+		sim.simulationUpdateAcademyFlags(
+			'superadmin',
+			'academy-demo',
+			'super_admin',
+			academy.id,
+			false,
+			true,
+			false
+		)
+	).toBe('ok');
 	expect(sim.simulationAcademiesData().rows.find((r) => r.id === academy.id)).toMatchObject({
 		status: 'inactive',
 		billingAutoImport: false,
 		parentPortalEnabled: true,
 		communicationsEnabled: false
 	});
-	expect(sim.simulationUpdateAcademyFlags('missing', true, true, true)).toBe(false);
+	expect(
+		sim.simulationUpdateAcademyFlags(
+			'superadmin',
+			'academy-demo',
+			'super_admin',
+			'missing',
+			true,
+			true,
+			true
+		)
+	).toBe('missing');
 });
 
 test('member mutations stay within the selected academy and protect its last superadmin', () => {

@@ -35,7 +35,7 @@
 | P04 §3                      | 모든 사용자 표시 시각의 서울 시간 준수                | C    | 상담 목록/상세와 문의 목록 ISO 문자열 절단이 UTC 표시에 해당. C03.                                                                                                                                                                                          |
 | P05 §§4–5                   | 로컬 고정 역할 인증·세션·학원 연결                    | A    | src/lib/server/auth.ts, hooks.server.ts, active-academy.ts; auth, rbac, sqlite-academy-switch.                                                                                                                                                              |
 | P06 §§4–5                   | 실제 인증, 소셜 제공자, 로그인/약관 연결              | E    | auth.ts, auth-social.ts, terms-gate.ts, routes/auth/sign-in 및 auth/accept-terms; SQLite 강제 mock. E01; 약관 내용 D09.                                                                                                                                     |
-| P07 §§6.1–6.2               | 역할·멤버십·학원 전환                                 | A    | active-academy.ts, rbac.ts, hooks.server.ts, Navigation.svelte; sqlite-academy-switch, rbac, active-academy. 구체적인 플랫폼 예외 B01/B02/B07.                                                                                                              |
+| P07 §§6.1–6.2               | 역할·멤버십·학원 전환                                 | A    | active-academy.ts, rbac.ts, hooks.server.ts, Navigation.svelte; sqlite-academy-switch, rbac, active-academy. 구체적인 플랫폼 예외 B01(R10 완료)/B02/B07.                                                                                                    |
 | P08 §§6.1–6.2               | 학원 단위 학생 CRUD                                   | A    | routes/students 및 sqlite-student-scope, 637466d.                                                                                                                                                                                                           |
 | P09 §§6.1–6.2               | 강사 CRUD                                             | A    | routes/teachers 및 sqlite-teacher-scope, 786bd6d.                                                                                                                                                                                                           |
 | P10 §§6.1–6.2               | 클래스 CRUD·강사 배정                                 | A    | routes/courses 및 sqlite-course-scope, 8b7c25d.                                                                                                                                                                                                             |
@@ -47,7 +47,7 @@
 | P16 §6.3                    | 위임 및 지정 대상 계정 관리                           | D    | 현행 멤버십/강사 연결과 일반 계정 권한은 위임 계약과 다름. D03.                                                                                                                                                                                             |
 | P17 §6.3                    | 초대 수락 및 실제 가입                                | D    | invite/accept 명시적 차단; 로컬 레코드는 토큰이 없는 local_only. D04/E01.                                                                                                                                                                                   |
 | P18 §6.4                    | 전체관리자 학원 생성                                  | A    | routes/platform/academies, sqlite-platform-academy-create; a51c0a2.                                                                                                                                                                                         |
-| P19 §6.4                    | 전체관리자 상태 변경/플래그/멤버 관리                 | B    | 기존 구현·기초 시험 존재. B01/B02.                                                                                                                                                                                                                          |
+| P19 §6.4                    | 전체관리자 상태 변경/플래그/멤버 관리                 | B    | B01 R10 완료; B02 멤버 관리 검증 잔여.                                                                                                                                                                                                                      |
 | P20 §6.4                    | 플랫폼 진입·관리 화면 역할 가드                       | B    | 플랫폼 루트와 demo fallback 직접 진입 확인 필요. B07.                                                                                                                                                                                                       |
 | P21 §6.5                    | 대상별 인앱 공지 및 조회                              | A    | routes/communications, simulationCommunicationsData, routes/p; sqlite-announcements, 00ef519.                                                                                                                                                               |
 | P22 §6.5 및 2026-05-12 결정 | 소통 화면의 운영 통계                                 | C    | SQLite loader 집계 미반환 및 localTargeting 분기에서 기존 카드 숨김. C01.                                                                                                                                                                                   |
@@ -105,13 +105,15 @@
 
 우선순위는 감사자가 제안한 실행 순서이다. P0 = 기존 권한/격리/읽기 정합성, P1 = 이미 명시된 로컬 제품 계약 누락, P2 = 통합 검증. B 항목은 먼저 격리 fixture에서 현재 계약 위반 재현 여부를 확인하고 필요한 최소 변경만 한다. 현재 시험이 통과했다는 이유로 새 수락 조건도 통과했다고 판정하지 않는다.
 
-### B01 (P0) 플랫폼 학원 상태·기능 플래그 변경
+### B01 (P0) 플랫폼 학원 상태·기능 플래그 변경 — R10 완료
 
 - 근거: PRD §§6.4,6.6, 플랫폼·Lead §2의 상태 전이.
-- 소스: src/routes/platform/academies/+page.server.ts의 deactivateAcademy, reactivateAcademy, updateFlags; sqlite.ts의 simulationUpdateAcademyStatus, simulationUpdateAcademyFlags. 실제 기존 helper가 대상 ID를 받고 변경하며, 호출자 재검증 계약은 생성 경로만큼 강하지 않다. 필수 ID 없는 SQLite 요청에서 Mongo 분기로 내려가는 조건도 확인했다.
-- 부족: persisted actor/선택의 재검증, 입력 유효성, 상태 전이 및 SQLite fail-closed 경계. 기존 생성 및 trial 승인 R1/R2는 재작성 금지.
-- 검증: 권한 철회/stale locals, 타 역할, 누락·중복·위조 필드, demo 비활성 금지, inactive만 재활성, trial 전이 불변, 대상 외 데이터/플래그 보존, Mongo 미호출. 기존 src/lib/simulation/platform.test.ts 및 sqlite-platform-academy-create, sqlite-platform-inquiries 회귀.
-- 선행조건: 기존 플랫폼의 demo 선택 계약 및 전체관리자 전역 관리 권한 유지. 다른 학원 선택에서 플랫폼 신규 허용 금지. D06 기본값 결정과 독립 진행 가능.
+- 기준 HEAD: b64736a83dd43f13002367a96889e94f7ab8cf00. 격리 fixture에서 기존 세 액션의 위조 권한·중복 ID 처리 및 잘못된 체크박스 값 허용(7건 실패), 직접 상태 helper의 기본 학원 비활성화 및 trial→active 변경(2건 실패)을 재현했다.
+- 수정: src/routes/platform/academies/+page.server.ts의 세 SQLite 액션에 기존 validDirectoryFields를 재사용한 입력 검사 및 명시적 SQLite 분기 적용. src/lib/simulation/sqlite.ts의 simulationUpdateAcademyStatus, simulationUpdateAcademyFlags에 기존 생성·문의 승인 방식인 BEGIN IMMEDIATE, selectedSimulationMembership의 영속 권한 재검증 및 rollback 적용. 상태 확인과 변경은 동일 트랜잭션에서 수행하며 기본 학원 비활성화와 inactive 이외 재활성화를 함수 자체에서도 거부한다. 별도 권한 프레임워크 없음.
+- 기존 필수 ID 누락은 수정 전에도 400이며 Mongo 연결 호출 0이었다. SQLite 분기를 명시적으로 완결했을 뿐 외부 호출 발생 결함으로 판정하지 않는다. 기존 전역 전체관리자 대상 관리 권한, 비활성 학원 플래그 저장, D06 기본값 및 Mongo 경로는 유지한다.
+- 검증: 기존 fixture에 17개 시험 추가; 위조 권한/권한 강등 및 formData 처리 중 변경, non-demo 선택, 누락/중복/추가/파일/비정상 요청, 잘못된 플래그, 대상 없음, 기본 학원 및 trial 상태 보존, 정상 변경과 다른 대상 불변, 세 액션의 AFTER trigger RAISE(FAIL) 후 전체 DB snapshot rollback 및 후속 성공을 검증했다. 관련 11개 파일 103/103 PASS. npm run check 오류/경고 0, 변경 TS ESLint·Prettier 및 git diff --check PASS.
+- 실행 증거: 최초 red d26d7dd5-3199-431e-a851-3e145c5db19e, 직접 helper red e14a4972-a4b8-45bb-8e76-d4d041306e70, 수정 후 집중 b2c6004c-f49e-4741-97eb-76f9ecb69458, 회귀 2b0acf47-a2ba-4e61-a92b-7c138bea4853, 정적 d223cb16-e5b7-4051-a9bd-4868481aa1ad. Experience 8f6bd2cc-f6e5-447f-b2d2-1cf611709355, e9fcec70-20b1-4a77-90df-10a8bbcf0a48, 74a76841-8de7-4a84-85bd-db786528bb3e, f259ebf6-19b8-4831-a2ec-ec2638ff21ed.
+- B01 종료. P19는 B02 멤버 관리 검증이 남아 있으므로 전체 완료로 승격하지 않는다. R9 전체 437건은 당시 기준 기록이며 R10 전체 시험 재실행은 하지 않았다.
 
 ### B02 (P0) 플랫폼 기존 멤버 관리 검증
 
@@ -248,7 +250,7 @@ D 항목의 확정되지 않은 세부 계약은 이 문서에서 설계하지 �
 
 ## 9. 다음 실행 순서 및 종료 기준
 
-1. B01, B02, B03, B04, B07, B08을 독립적으로 재현·최소 수정하거나 근거로 종료 판정한다. 먼저 권한/학원 격리 및 SQLite 경계.
+1. B01은 R10 완료. B02, B03, B04, B07, B08을 독립적으로 재현·최소 수정하거나 근거로 종료 판정한다. 먼저 권한/학원 격리 및 SQLite 경계.
 2. C01, C02, C03을 각각 하나의 논리적 기능 단위로 처리한다. B05는 만료 안내 경계에 한해 보완한다.
 3. D01–D09는 사용자 결정 전 구현하지 않으며, E01–E04는 승인·환경 조건 전 실행하지 않는다.
 4. B06 현재 HEAD 통합 검증으로 제품 후보를 확인한다. 각 변경의 필요성, 직접 시험, 회귀, 실제 HEAD 및 Experience를 기록한다.

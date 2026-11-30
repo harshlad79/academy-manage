@@ -1,9 +1,9 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { ensureSimulationSeed } from '$lib/simulation/sqlite';
+import { ensureSimulationSeed, simulationUpdateAcademyStatus } from '$lib/simulation/sqlite';
 import { resolveActiveAcademyContext } from '$lib/server/active-academy';
 import { actions } from '../../routes/platform/academies/+page.server';
 import { handle } from '../../hooks.server';
@@ -328,5 +328,242 @@ describe('R51 atomic manual academy creation', () => {
 			academyId: 'synthetic-mongo-id',
 			role: 'super_admin'
 		});
+	});
+});
+
+describe('R10 platform academy mutations', () => {
+	const target = 'r10-target';
+	const names = ['deactivateAcademy', 'reactivateAcademy', 'updateFlags'] as const;
+	type Mutation = (typeof names)[number];
+	function mutate(name: Mutation, locals: App.Locals, body?: FormData | URLSearchParams | Request) {
+		const action = actions[name]!;
+		const actionUrl = new URL('http://localhost' + route + '?/' + name);
+		const request =
+			body instanceof Request
+				? body
+				: new Request(actionUrl, {
+						method: 'POST',
+						body: body ?? new URLSearchParams({ academyId: target })
+					});
+		return action({ locals, request, url: actionUrl } as Parameters<typeof action>[0]);
+	}
+	beforeEach(() => {
+		db.prepare("INSERT INTO academies(id,name,status) VALUES (?,?,'active')").run(
+			target,
+			'Synthetic R10'
+		);
+	});
+	afterEach(() => {
+		db.prepare('DELETE FROM academy_flags WHERE academy_id=?').run(target);
+		db.prepare('DELETE FROM academies WHERE id=?').run(target);
+	});
+	function prepare(name: Mutation) {
+		if (name === 'reactivateAcademy')
+			db.prepare("UPDATE academies SET status='inactive' WHERE id=?").run(target);
+	}
+	it.each(names)('%s denies forged, revoked and non-demo authority', async (name) => {
+		prepare(name);
+		const actor = await context();
+		const before = snapshot();
+		for (const id of ['r51-office', 'r51-orphan', 'missing-user']) {
+			const other = await context(id);
+			expect(
+				await mutate(name, {
+					...other,
+					academyMembership: actor.academyMembership,
+					simulationAcademyId: demo
+				})
+			).toMatchObject({ status: 403 });
+			expect(snapshot()).toEqual(before);
+		}
+		for (const selected of [branch, null, undefined])
+			expect(await mutate(name, { ...actor, simulationAcademyId: selected })).toMatchObject({
+				status: 403
+			});
+		db.exec(
+			"UPDATE memberships SET role='office' WHERE user_id='r51-super' AND academy_id='academy-demo'"
+		);
+		try {
+			const revoked = snapshot();
+			expect(await mutate(name, actor)).toMatchObject({ status: 403 });
+			expect(snapshot()).toEqual(revoked);
+		} finally {
+			db.exec(
+				"UPDATE memberships SET role='super_admin' WHERE user_id='r51-super' AND academy_id='academy-demo'"
+			);
+		}
+		expect(snapshot()).toEqual(before);
+		noMongo();
+	});
+	it.each(names)('%s rejects ambiguous and malformed forms without mutation', async (name) => {
+		prepare(name);
+		const actor = await context(),
+			before = snapshot();
+		const file = new FormData();
+		file.set('academyId', new Blob(['synthetic']), 'fixture.txt');
+		for (const body of [
+			new URLSearchParams(),
+			new URLSearchParams({ academyId: ' ' }),
+			new URLSearchParams([
+				['academyId', target],
+				['academyId', demo]
+			]),
+			new URLSearchParams({ academyId: target, role: 'super_admin' }),
+			file,
+			new Request(url, {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: '{}'
+			})
+		]) {
+			expect(await mutate(name, actor, body)).toMatchObject({ status: 400 });
+			expect(snapshot()).toEqual(before);
+		}
+		noMongo();
+	});
+	it('rejects unexpected checkbox value rather than silently changing flags', async () => {
+		const before = snapshot();
+		expect(
+			await mutate(
+				'updateFlags',
+				await context(),
+				new URLSearchParams({ academyId: target, billingAutoImport: 'bad' })
+			)
+		).toMatchObject({ status: 400 });
+		expect(snapshot()).toEqual(before);
+		noMongo();
+	});
+	it('preserves existing missing-ID, default academy and trial reactivation denials', async () => {
+		const actor = await context();
+		db.prepare("UPDATE academies SET status='trial',trial_ends_at=? WHERE id=?").run(
+			'2035-01-01T00:00:00.000Z',
+			target
+		);
+		const before = snapshot();
+		for (const name of names) {
+			expect(await mutate(name, actor, new URLSearchParams())).toMatchObject({ status: 400 });
+			expect(
+				await mutate(name, actor, new URLSearchParams({ academyId: 'missing-academy' }))
+			).toMatchObject({ status: 404 });
+		}
+		expect(
+			await mutate('deactivateAcademy', actor, new URLSearchParams({ academyId: demo }))
+		).toMatchObject({ status: 400 });
+		expect(await mutate('reactivateAcademy', actor)).toMatchObject({ status: 400 });
+		expect(snapshot()).toEqual(before);
+		noMongo();
+	});
+	it('direct status helper must not deactivate the default academy', () => {
+		const before = snapshot();
+		try {
+			expect(simulationUpdateAcademyStatus(actorId, demo, 'super_admin', demo, 'inactive')).toBe(
+				'invalid'
+			);
+			expect(snapshot()).toEqual(before);
+		} finally {
+			db.prepare('UPDATE academies SET status=? WHERE id=?').run(
+				before.academies.find((r) => r.id === demo)!.status,
+				demo
+			);
+		}
+	});
+	it('direct status helper must not promote trial academy', () => {
+		db.prepare("UPDATE academies SET status='trial',trial_ends_at=? WHERE id=?").run(
+			'2035-01-01T00:00:00.000Z',
+			target
+		);
+		const before = snapshot();
+		expect(simulationUpdateAcademyStatus(actorId, demo, 'super_admin', target, 'active')).toBe(
+			'conflict'
+		);
+		expect(snapshot()).toEqual(before);
+	});
+
+	it.each(names)(
+		'%s rolls back a write on trigger failure and releases transaction',
+		async (name) => {
+			prepare(name);
+			const actor = await context(),
+				before = snapshot();
+			const targetTable = name === 'updateFlags' ? 'academy_flags' : 'academies';
+			const event = name === 'updateFlags' ? 'INSERT' : 'UPDATE';
+			const key = name === 'updateFlags' ? 'academy_id' : 'id';
+			db.exec(
+				`CREATE TRIGGER r10_fail AFTER ${event} ON ${targetTable} WHEN NEW.${key}='r10-target' BEGIN SELECT RAISE(FAIL,'synthetic post-write failure'); END`
+			);
+			try {
+				expect(await mutate(name, actor)).toMatchObject({ status: 500 });
+				expect(snapshot()).toEqual(before);
+				noMongo();
+			} finally {
+				db.exec('DROP TRIGGER r10_fail');
+			}
+			await expect(mutate(name, actor)).rejects.toMatchObject({ status: 303, location: route });
+			noMongo();
+		}
+	);
+	it.each(names)('%s rejects membership revoked during form parsing', async (name) => {
+		prepare(name);
+		const actor = await context();
+		const request = new Request(url, {
+			method: 'POST',
+			body: new URLSearchParams({ academyId: target })
+		});
+		const parse = request.formData.bind(request);
+		const changeRole = db.prepare('UPDATE memberships SET role=? WHERE user_id=? AND academy_id=?');
+		const before = snapshot();
+		vi.spyOn(request, 'formData').mockImplementation(async () => {
+			const fd = await parse();
+			changeRole.run('office', actorId, demo);
+			return fd;
+		});
+		try {
+			expect(await mutate(name, actor, request)).toMatchObject({ status: 403 });
+			expect(snapshot().academies).toEqual(before.academies);
+			expect(snapshot().academy_flags).toEqual(before.academy_flags);
+		} finally {
+			changeRole.run('super_admin', actorId, demo);
+		}
+		expect(snapshot()).toEqual(before);
+		noMongo();
+	});
+
+	it('valid global actor changes only target state and explicit flags', async () => {
+		const actor = await context(),
+			before = snapshot();
+		await expect(mutate('deactivateAcademy', actor)).rejects.toMatchObject({
+			status: 303,
+			location: route
+		});
+		expect(db.prepare('SELECT status FROM academies WHERE id=?').get(target)).toEqual({
+			status: 'inactive'
+		});
+		await expect(
+			mutate(
+				'updateFlags',
+				actor,
+				new URLSearchParams({ academyId: target, parentPortalEnabled: 'on' })
+			)
+		).rejects.toMatchObject({ status: 303, location: route });
+		expect(
+			db
+				.prepare(
+					'SELECT billing_auto_import,parent_portal_enabled,communications_enabled FROM academy_flags WHERE academy_id=?'
+				)
+				.get(target)
+		).toEqual({ billing_auto_import: 0, parent_portal_enabled: 1, communications_enabled: 0 });
+		expect(db.prepare('SELECT status FROM academies WHERE id=?').get(target)).toEqual({
+			status: 'inactive'
+		});
+		await expect(mutate('reactivateAcademy', actor)).rejects.toMatchObject({
+			status: 303,
+			location: route
+		});
+		expect(snapshot().academies).toEqual(before.academies);
+		expect(snapshot().memberships).toEqual(before.memberships);
+		expect(snapshot().academy_flags.filter((r) => r.academy_id !== target)).toEqual(
+			before.academy_flags
+		);
+		noMongo();
 	});
 });
