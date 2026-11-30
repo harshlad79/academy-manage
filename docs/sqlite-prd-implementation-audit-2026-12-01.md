@@ -40,7 +40,7 @@
 | P09 §§6.1–6.2               | 강사 CRUD                                             | A    | routes/teachers 및 sqlite-teacher-scope, 786bd6d.                                                                                                                                                                                                           |
 | P10 §§6.1–6.2               | 클래스 CRUD·강사 배정                                 | A    | routes/courses 및 sqlite-course-scope, 8b7c25d.                                                                                                                                                                                                             |
 | P11 §§6.1–6.2               | 수강 등록·종료·이력 보호                              | A    | routes/enrollments 및 sqlite-enrollment-scope, 531661b. 과거 cascade 제안은 현행 보호 계약으로 대체.                                                                                                                                                        |
-| P12 §§6.2,6.5               | 관리자·행정 업무, 강사 담당 반, 학부모 자녀 범위      | A    | 출결/보강/학생·학부모 연결/포털 및 대시보드 scope 시험. 정산의 비정상 관계 B03, 플랫폼 예외 B07 별도.                                                                                                                                                       |
+| P12 §§6.2,6.5               | 관리자·행정 업무, 강사 담당 반, 학부모 자녀 범위      | A    | 출결/보강/학생·학부모 연결/포털 및 대시보드 scope 시험. 정산 B03 R12 완료, 플랫폼 예외 B07 별도.                                                                                                                                                            |
 | P13 §§6.2,6.5               | 기존 학부모 계정 연결 및 강사의 담당 학생 연결        | A    | student/teacher parent-link 경로; sqlite-parent-link, sqlite-teacher-parent-link; d30620f, bd81941.                                                                                                                                                         |
 | P14 §6.2                    | 학부모 자녀별 조회·수납 영수증                        | A    | routes/p, routes/p/receipt/[id]; sqlite-parent-portal, sqlite-parent-receipt; 8d3d4b2, f1480c6.                                                                                                                                                             |
 | P15 §6.3                    | 로컬 멤버 디렉터리와 초대 메타데이터                  | A    | routes/settings/members, simulationCreateLocalInvite, local_academy_invites; sqlite-member-directory, sqlite-invite-accept-boundary; 36b3ea8, 1ed31c9. 원장 기록 R2.                                                                                        |
@@ -62,11 +62,11 @@
 | P31 §7.2                    | 카드 할부 기록·표시                                   | D    | 현행 청구/수납 모델에 해당 저장·표시 없음. D02.                                                                                                                                                                                                             |
 | P32 §7.3                    | 수기 입금·모의 수집·매칭 제안·확정·출처               | A    | sqlite-deposit-preview, manual-payment; 14106cf, aca06ff, 903a303, 5921e83, be296c3.                                                                                                                                                                        |
 | P33 §7.3                    | 실제 공식 은행 API                                    | E    | src/lib/server/banking 및 integrations-checklist.md. E02.                                                                                                                                                                                                   |
-| P34 §§7,11                  | 클래스별 정산 및 CSV                                  | B    | routes/reports/course-revenue 및 export, simulationCourseRevenueData, manual-payment, sqlite.test.ts. 정상 범위 구현; B03.                                                                                                                                  |
+| P34 §§7,11                  | 클래스별 정산 및 CSV                                  | A    | routes/reports/course-revenue 및 export, simulationCourseRevenueData, manual-payment, sqlite.test.ts. 기존 범위 B03 R12 검증 완료.                                                                                                                          |
 | P35 §8                      | 출결 일시·상태·사유·담당 범위·수정 감사               | A    | routes/attendance, sqlite-attendance-scope, attendance-audit; 6ab0448.                                                                                                                                                                                      |
 | P36 §8                      | 보강 등록·삭제 및 담당 반, 서울 날짜                  | A    | routes/makeups, sqlite-makeup-scope, 33f17ef, 61ec6d4, 023c27c.                                                                                                                                                                                             |
 | P37 §8 및 2026-05-11 결정   | 보강 수정·감사 로그·캘린더                            | F    | 결정 로그에서 MVP 제외. 출결 감사와 구별.                                                                                                                                                                                                                   |
-| P38 §9                      | 관계 및 학원 귀속 데이터 모델                         | A    | SQLite membership, parent_student_links, attendance/makeup의 enrollment 경유 귀속, 범위 시험. B02 R11 완료; 보완 사항 B03–B04, C02.                                                                                                                         |
+| P38 §9                      | 관계 및 학원 귀속 데이터 모델                         | A    | SQLite membership, parent_student_links, attendance/makeup의 enrollment 경유 귀속, 범위 시험. B02 R11 및 B03 R12 완료; 보완 사항 B04, C02.                                                                                                                  |
 | P39 §10                     | 실제 제품 페이지·라우팅                               | A    | /students, /teachers, /courses, /enrollments, /attendance, /makeups, /payments, /reports, /communications, /leads, /p, /settings/academy, /settings/members, /platform 및 문의/신청. PRD의 경로 예시는 별도 alias 요구로 취급하지 않음. 직접 접근 경계 B07. |
 | P40 §11                     | 반응형 내비게이션 및 역할별 기본 UI                   | A    | Navigation.svelte, navigation-responsive.test.ts, 0d023c2, R7/R8.                                                                                                                                                                                           |
 | P41 §11                     | 강사 담당 반 및 상위 스태프 대시보드                  | A    | simulationTeacherDashboard, simulationDashboard; sqlite-teacher-dashboard; R7/R8.                                                                                                                                                                           |
@@ -125,13 +125,15 @@
 - Experience: d6ca843d-48da-4862-b1a2-9c22556ce9c0, 88dbdcf0-ff2d-4326-ac33-cb4eca1b7cc1, 50adef43-6c1c-41b3-aff7-16de82618ade, 862ec1ef-471e-43e9-9de4-81f020c8578b, e96ed9a2-6113-45fe-a1aa-41df31626878, ee154256-15e0-4a0a-a627-f8af6826d12d, baacec37-e8b1-464a-9b0a-cce587ece246.
 - B02 종료. P19의 기존 상태 변경·기능 플래그·멤버 관리 검증은 B01/B02 완료로 A. B07 플랫폼 직접 접근 및 B08 미지원 초대 액션은 별도 잔여; D03/D07 계약은 변경하지 않는다. R11 전체 시험은 재실행하지 않았다.
 
-### B03 (P0) 클래스 정산과 CSV의 담당·학원 관계
+### B03 (P0) 클래스 정산과 CSV의 담당·학원 관계 — R12 완료
 
 - 근거: PRD §§6.5,7,9,11.
-- 소스: src/routes/reports/course-revenue/+page.server.ts, src/routes/reports/course-revenue/export/+server.ts, simulationCourseRevenueData. 현행 호출자는 simulationUser로 확인하지만 R7의 정확한 역할/연결 재검증과 동일하지 않다. SQL의 c.teacher_id 조건은 유효한 같은 학원 teacher join을 보장하지 않으며 학생과 청구의 수강 관계 일치를 모두 검사하지 않는다.
-- 부족: 비정상 데이터 관계와 stale actor에 대한 조회 경계. 소스상 조건 누락이며 이번 회차에 실패 재현 시험을 작성하지 않았다.
-- 검증: 정상 담당 반/다른 담당 반/다른 학원, null·비정상 연결, orphan·cross-tenant 및 학생 불일치 청구, 월 경계·부분 수납 금액, CSV/화면 동일 범위. 기존 manual-payment, sqlite.test.ts, sqlite-trial-expiry 회귀.
-- 선행조건: 담당 반 정산의 기존 허용 범위 유지. 학원 전체 재무를 강사에게 공개하지 않는다.
+- 기준 HEAD: 7ac27653abb9f3fb4ec1b7d2621a948fb5df3434. 신규 격리 fixture에서 화면 7건 및 CSV 독립 2건의 실패를 재현했다. 정상 담당 반의 월 수납 2건/5,000원과 미납 1건/3,500원이 비정상 관계로 인해 3건/5,555원 및 4건/1,336,277원으로 잘못 집계되었다. 타 학원·고아 강사 연결, stale role/link, 명시적 선택 누락도 재현하였다. 기존 권한 철회·체험 만료 차단은 수정 전에도 통과했다.
+- 수정: src/lib/simulation/sqlite.ts의 기존 simulationCourseRevenueData에 명시적 호출자 scope를 전달하고 동일 읽기 트랜잭션 내 attendanceMember, makeupEnrollmentJoins, makeupEnrollmentPredicate, makeupScopeParams를 재사용한다. 학생·수강·클래스·강사의 학원 귀속, 청구 학생과 수강 학생 일치를 검증한다. 타 학원·고아 강사 연결은 빈 결과/경고, stale·revoked scope는 null로 반환한다. 화면과 CSV는 기존 단일 집계 함수를 그대로 공유하고 거부된 scope는 403으로 처리한다. 월 수납 및 전체 수납 차감 미납 잔액 계산식은 변경하지 않았다.
+- 검증: 신규 sqlite-course-revenue.test.ts 12건, 기존 sqlite.test.ts 직접 호출 및 manual-payment.test.ts 리포트 fixture에 명시적 scope 적용. 정상 담당 반/타 담당 반/타 학원, null·비정상 연결, orphan·cross-tenant 및 학생 불일치 관계, 서울 월 경계, 부분 수납 및 미납 잔액, 화면·CSV 일치와 읽기 전후 fixture 불변을 검증했다. 관련 14개 파일 111/111 PASS. npm run check 오류/경고 0, 변경 TS ESLint·Prettier 및 git diff --check PASS.
+- 실행 증거: 화면 red 2d253c50-9c3b-4ab3-b6e2-d138354ed49e, 독립 CSV red 3db44a08-7a05-41d1-9286-8fac2b493ce6, 집중 green 4a383b8c-65ce-4aeb-bab0-723a259870eb, 회귀 c806dd77-079a-4dec-8700-ce0623693cb4, 신규 시험 타입 오류 ae067607-b291-46d6-bd6c-101e9f5256ed 및 교정 후 회귀 14c5ba7e-768c-437a-9c80-f686361c1232, 정적 acb3700b-8989-4d6a-a3d0-39eeba6d45a4.
+- Experience: 69b484d1-ed86-4245-8483-dc48c1c39c90, c80b197f-425f-48de-bf6f-79e054516d3e, 0a863105-bfdd-4330-9361-fb242a063b01, 3de82dc9-aa4c-47e7-98fb-e6849f00a896, 0ff8967b-2afd-4f1e-af70-0f40a1c6c9fc, 03e35f01-8605-4fcc-b6c1-55b4ec844ed1, 017537a0-4bc6-433d-b228-635171fd2411.
+- B03 종료. P34는 기존 범위에서 A로 갱신한다. B04 일반 수납·대시보드 읽기 정합성은 별도 잔여. Mongo 경로, 권한 범위, 금융 데이터, 운영 상태 변경 없음. R12 전체 시험 및 실제 브라우저 시험은 실행하지 않았다.
 
 ### B04 (P0) 기존 수납·대시보드 재무 읽기 정합성
 
@@ -252,7 +254,7 @@ D 항목의 확정되지 않은 세부 계약은 이 문서에서 설계하지 �
 
 ## 9. 다음 실행 순서 및 종료 기준
 
-1. B01은 R10, B02는 R11 완료. B03, B04, B07, B08을 독립적으로 재현·최소 수정하거나 근거로 종료 판정한다. 먼저 권한/학원 격리 및 SQLite 경계.
+1. B01은 R10, B02는 R11, B03은 R12 완료. B04, B07, B08을 독립적으로 재현·최소 수정하거나 근거로 종료 판정한다. 먼저 권한/학원 격리 및 SQLite 경계.
 2. C01, C02, C03을 각각 하나의 논리적 기능 단위로 처리한다. B05는 만료 안내 경계에 한해 보완한다.
 3. D01–D09는 사용자 결정 전 구현하지 않으며, E01–E04는 승인·환경 조건 전 실행하지 않는다.
 4. B06 현재 HEAD 통합 검증으로 제품 후보를 확인한다. 각 변경의 필요성, 직접 시험, 회귀, 실제 HEAD 및 Experience를 기록한다.

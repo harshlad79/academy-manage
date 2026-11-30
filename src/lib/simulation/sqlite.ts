@@ -3120,40 +3120,48 @@ export type SimulationCourseRevenueRow = {
 
 export function simulationCourseRevenueData(
 	month: string,
-	role: SimulationRole,
-	linkedTeacherId: string | null,
-	academyId = 'academy-demo'
-): { rows: SimulationCourseRevenueRow[]; scopeWarning: string | null } {
+	scope: SimulationAttendanceScope
+): { rows: SimulationCourseRevenueRow[]; scopeWarning: string | null } | null {
+	if (!scope.userId || !scope.academyId) return null;
 	ensureSimulationSeed();
-	if (role === 'teacher' && !linkedTeacherId) {
-		return {
-			rows: [],
-			scopeWarning:
-				'강사 계정에 담당 클래스 연결(linkedTeacherId)이 없습니다. 관리자에게 문의하세요.'
-		};
-	}
 	const db = getDatabase();
-	const teacherClause = role === 'teacher' ? ' AND c.teacher_id = ?' : '';
-	const params = role === 'teacher' ? [academyId, linkedTeacherId] : [academyId];
-	const rows = db
-		.prepare(
-			`SELECT c.id AS courseId, c.name AS courseName, COALESCE(t.name, '—') AS teacherName,
+	db.exec('BEGIN');
+	try {
+		const member = attendanceMember(scope);
+		if (!member) return null;
+		if (
+			member.role === 'teacher' &&
+			(!member.linkedTeacherId ||
+				!db
+					.prepare('SELECT id FROM teachers WHERE id=? AND academy_id=?')
+					.get(member.linkedTeacherId, member.academyId))
+		) {
+			return {
+				rows: [],
+				scopeWarning:
+					'강사 계정에 유효한 담당 클래스 연결(linkedTeacherId)이 없습니다. 관리자에게 문의하세요.'
+			};
+		}
+		const rows = db
+			.prepare(
+				`SELECT c.id AS courseId, c.name AS courseName, COALESCE(t.name, '—') AS teacherName,
 					COALESCE(SUM(COALESCE(p.monthCount,0)), 0) AS paidCount,
 					COALESCE(SUM(COALESCE(p.monthTotal,0)), 0) AS paidTotalKrw,
 					COALESCE(SUM(CASE WHEN i.status = 'open' THEN 1 ELSE 0 END), 0) AS openCount,
 					COALESCE(SUM(CASE WHEN i.status = 'open' THEN MAX(0,i.amount_krw - COALESCE(p.received,0)) ELSE 0 END), 0) AS openTotalKrw
-			 FROM courses c
-			 LEFT JOIN teachers t ON t.id = c.teacher_id AND t.academy_id = c.academy_id
-			 LEFT JOIN enrollments e ON e.course_id = c.id AND e.academy_id = c.academy_id
-				 LEFT JOIN invoices i ON i.enrollment_id = e.id AND i.academy_id = c.academy_id
+			 FROM enrollments e ${makeupEnrollmentJoins}
+			 JOIN invoices i ON i.enrollment_id = e.id AND i.academy_id = e.academy_id AND i.student_id = e.student_id
 			 LEFT JOIN (SELECT invoice_id, academy_id, SUM(amount_krw) AS received, SUM(CASE WHEN strftime('%Y-%m',paid_at,'+9 hours') = ? THEN 1 ELSE 0 END) AS monthCount, SUM(CASE WHEN strftime('%Y-%m',paid_at,'+9 hours') = ? THEN amount_krw ELSE 0 END) AS monthTotal FROM payments GROUP BY academy_id,invoice_id) p ON p.invoice_id = i.id AND p.academy_id = c.academy_id
-			 WHERE c.academy_id = ?${teacherClause}
+			 WHERE ${makeupEnrollmentPredicate}
 			 GROUP BY c.id, c.name, t.name
 			 HAVING paidCount > 0 OR openCount > 0
 			 ORDER BY c.name`
-		)
-		.all(month, month, ...params) as SimulationCourseRevenueRow[];
-	return { rows, scopeWarning: null };
+			)
+			.all(month, month, ...makeupScopeParams(member)) as SimulationCourseRevenueRow[];
+		return { rows, scopeWarning: null };
+	} finally {
+		db.exec('ROLLBACK');
+	}
 }
 
 export function simulationCreateInvoice(

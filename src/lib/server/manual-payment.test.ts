@@ -269,9 +269,10 @@ describe('partial receipt aggregate and transaction boundaries', () => {
 			1000, 2000
 		]);
 		const actor = locals('foreign-admin');
+		const reportActor = { ...actor, simulationAcademyId: 'academy-foreign' };
 		const report = await reportLoad({
 			url: new URL('http://localhost/reports/course-revenue?month=' + month),
-			locals: actor
+			locals: reportActor
 		} as Parameters<typeof reportLoad>[0]);
 		expect(report?.rows).toMatchObject([
 			{
@@ -284,7 +285,7 @@ describe('partial receipt aggregate and transaction boundaries', () => {
 		]);
 		const csv = await reportExport({
 			url: new URL('http://localhost/reports/course-revenue/export?month=' + month),
-			locals: actor
+			locals: reportActor
 		} as Parameters<typeof reportExport>[0]);
 		expect(csv.status).toBe(200);
 		const body = await csv.text();

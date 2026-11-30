@@ -58,7 +58,12 @@ test('invoice revenue belongs only to the purchased course', () => {
 	).toBe('ok');
 	const invoice = sim.simulationPaymentsData().rows.find((i) => i.amountKrw === 12345)!;
 	expect(invoice.courseName).toBe('Other course');
-	const report = sim.simulationCourseRevenueData('2026-09', 'academy_admin', null);
+	const report = sim.simulationCourseRevenueData('2026-09', {
+		userId: 'testuser',
+		academyId: 'academy-demo',
+		role: 'academy_admin',
+		linkedTeacherId: null
+	})!;
 	expect(report.rows.find((r) => r.courseId === course.id)?.openTotalKrw).toBe(12345);
 	expect(report.rows.find((r) => r.courseId === 'course-1')?.openTotalKrw).toBe(180000);
 });

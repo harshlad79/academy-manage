@@ -7,7 +7,7 @@ import {
 import { ensureStaffAcademyMember } from '$lib/server/rbac';
 import type { RequestHandler } from './$types';
 import { isSqliteSimulationMode } from '$lib/server/simulation-mode';
-import { simulationCourseRevenueData, simulationUser } from '$lib/simulation/sqlite';
+import { simulationCourseRevenueData } from '$lib/simulation/sqlite';
 
 function escapeCsvCell(value: string | number): string {
 	const s = String(value);
@@ -57,15 +57,14 @@ export const GET: RequestHandler = async ({ url, locals }) => {
 	let rows: CourseRevenueRow[];
 	try {
 		if (isSqliteSimulationMode()) {
-			const user = simulationUser(locals.user?.id ?? '', locals.simulationAcademyId);
-			if (!user || !['academy_admin', 'office', 'super_admin', 'teacher'].includes(user.role))
-				return new Response('리포트 접근 권한이 없습니다.', { status: 403 });
-			rows = simulationCourseRevenueData(
-				monthForFile,
-				user.role,
-				user.linkedTeacherId,
-				user.academyId
-			).rows as CourseRevenueRow[];
+			const result = simulationCourseRevenueData(monthForFile, {
+				userId: locals.user?.id ?? '',
+				academyId: locals.simulationAcademyId ?? '',
+				role: m.role,
+				linkedTeacherId: m.linkedTeacherId
+			});
+			if (!result) return new Response('리포트 접근 권한이 없습니다.', { status: 403 });
+			rows = result.rows;
 		} else {
 			const { academyId } = await withAcademyScope();
 			const result = await computeCourseRevenueRows({
