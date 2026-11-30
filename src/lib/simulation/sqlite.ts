@@ -1753,6 +1753,42 @@ function makeupMember(scope: SimulationMakeupScope | null | undefined) {
 	return scope?.userId && scope.academyId ? attendanceMember(scope) : null;
 }
 
+// The dashboard uses the same persisted membership and enrollment scope as attendance/makeup.
+export function simulationTeacherDashboard(scope: SimulationAttendanceScope) {
+	if (!scope.userId || !scope.academyId || scope.role !== 'teacher') return null;
+	ensureSimulationSeed();
+	const db = getDatabase();
+	db.exec('BEGIN');
+	try {
+		const member = attendanceMember(scope);
+		if (!member || member.role !== 'teacher') return null;
+		const params = makeupScopeParams(member);
+		const courses = db
+			.prepare(
+				`SELECT COUNT(*) AS count FROM courses c
+			JOIN teachers t ON t.id=c.teacher_id AND t.academy_id=c.academy_id
+			WHERE c.academy_id=? AND t.id=?`
+			)
+			.get(member.academyId, member.linkedTeacherId) as { count: number };
+		const enrollment = db
+			.prepare(
+				`SELECT COUNT(DISTINCT s.id) AS studentCount,COUNT(*) AS enrollmentCount
+			FROM enrollments e ${makeupEnrollmentJoins} WHERE ${makeupEnrollmentPredicate}`
+			)
+			.get(...params) as { studentCount: number; enrollmentCount: number };
+		const makeup = db
+			.prepare(
+				`SELECT COUNT(*) AS count FROM makeup_sessions m
+			JOIN enrollments e ON e.id=m.enrollment_id ${makeupEnrollmentJoins}
+			WHERE ${makeupEnrollmentPredicate}`
+			)
+			.get(...params) as { count: number };
+		return { ...enrollment, courseCount: courses.count, makeupSessionCount: makeup.count };
+	} finally {
+		db.exec('ROLLBACK');
+	}
+}
+
 export function simulationMakeupData(courseId: string, scope: SimulationMakeupScope) {
 	const denied = {
 		rows: [],

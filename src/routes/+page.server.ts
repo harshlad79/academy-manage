@@ -20,7 +20,12 @@ import { Teacher } from '$lib/server/models/teacher';
 import type { Actions, PageServerLoad } from './$types';
 import type { AcademyRole } from '$lib/server/rbac';
 import { isSqliteSimulationMode } from '$lib/server/simulation-mode';
-import { simulationDashboard, simulationMemberships, simulationUser } from '$lib/simulation/sqlite';
+import {
+	simulationDashboard,
+	simulationMemberships,
+	simulationUser,
+	simulationTeacherDashboard
+} from '$lib/simulation/sqlite';
 
 const emptyStats = {
 	studentCount: 0,
@@ -31,6 +36,7 @@ const emptyStats = {
 	unmatchedDepositCount: 0,
 	makeupSessionCount: 0,
 	teacherCount: 0,
+	sqliteTeacherDashboard: false,
 	dbError: null as string | null
 };
 
@@ -42,14 +48,24 @@ export const load: PageServerLoad = async ({ locals }) => {
 		return emptyStats;
 	}
 	if (isSqliteSimulationMode()) {
+		if (membership.role === 'teacher') {
+			if (!locals.user?.id || !locals.simulationAcademyId) return emptyStats;
+			const stats = simulationTeacherDashboard({
+				userId: locals.user.id,
+				academyId: locals.simulationAcademyId,
+				role: membership.role,
+				linkedTeacherId: membership.linkedTeacherId
+			});
+			return stats ? { ...emptyStats, ...stats, sqliteTeacherDashboard: true } : emptyStats;
+		}
 		const actor = simulationUser(locals.user?.id ?? '', locals.simulationAcademyId);
-		if (!actor || !['academy_admin', 'office', 'super_admin', 'teacher'].includes(actor.role))
+		if (
+			!actor ||
+			actor.role !== membership.role ||
+			!['academy_admin', 'office', 'super_admin'].includes(actor.role)
+		)
 			return emptyStats;
-		if (actor.role === 'teacher' && actor.academyId !== 'academy-demo') return emptyStats;
-		const stats = simulationDashboard(actor.academyId);
-		return actor.role === 'teacher'
-			? { ...stats, openInvoiceCount: 0, openInvoiceTotalKrw: 0 }
-			: stats;
+		return { ...simulationDashboard(actor.academyId), sqliteTeacherDashboard: false };
 	}
 
 	try {
@@ -91,6 +107,7 @@ export const load: PageServerLoad = async ({ locals }) => {
 			unmatchedDepositCount,
 			makeupSessionCount,
 			teacherCount,
+			sqliteTeacherDashboard: false,
 			dbError: null as string | null
 		};
 	} catch (e) {

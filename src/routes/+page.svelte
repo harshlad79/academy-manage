@@ -27,7 +27,42 @@
 		</p>
 	{/if}
 
-	{#if data.simulationScopeLimited}
+	{#if data.sqliteTeacherDashboard}
+		<div class="mt-6 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+			<div class="rounded-lg border border-gray-200 bg-white p-4 shadow-sm">
+				<p class="text-xs font-medium text-gray-500">담당 반 학생</p>
+				<p class="mt-2 text-3xl font-semibold tabular-nums">
+					{data.studentCount.toLocaleString('ko-KR')}
+				</p>
+			</div>
+			<div class="rounded-lg border border-gray-200 bg-white p-4 shadow-sm">
+				<p class="text-xs font-medium text-gray-500">담당 반</p>
+				<p class="mt-2 text-3xl font-semibold tabular-nums">
+					{data.courseCount.toLocaleString('ko-KR')}
+				</p>
+			</div>
+			<a
+				href={resolve('/attendance')}
+				class="rounded-lg border border-gray-200 bg-white p-4 shadow-sm"
+			>
+				<p class="text-xs font-medium text-gray-500">담당 반 수강</p>
+				<p class="mt-2 text-3xl font-semibold tabular-nums">
+					{data.enrollmentCount.toLocaleString('ko-KR')}
+				</p>
+				<p class="mt-2 text-sm font-medium text-indigo-600">출결 관리 →</p>
+			</a>
+			<a
+				href={resolve('/makeups')}
+				class="rounded-lg border border-gray-200 bg-white p-4 shadow-sm"
+			>
+				<p class="text-xs font-medium text-gray-500">담당 반 보강 기록</p>
+				<p class="mt-2 text-3xl font-semibold tabular-nums">
+					{data.makeupSessionCount.toLocaleString('ko-KR')}
+				</p>
+				<p class="mt-2 text-sm font-medium text-indigo-600">보강 관리 →</p>
+			</a>
+		</div>
+	{:else if data.simulationScopeLimited}
 		<p role="status" class="mt-4 rounded border border-amber-200 bg-amber-50 p-3 text-sm">
 			이 학원의 시뮬레이션은 현재 학원 전환, 학생 관리, 강사 관리, 클래스 관리, 수강 관리, 출결,
 			보강, 수납 및 정산 경로만 지원합니다. 다른 업무는 아직 사용할 수 없습니다.
