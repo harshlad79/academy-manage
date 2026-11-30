@@ -1,0 +1,274 @@
+# SQLite PRD 구현·검증 감사 및 잔여 작업 원장 (2026-12-01 KST)
+
+## 1. 기준과 판정 방법
+
+- 감사 대상: harshlad79/academy-manage, feat/chat-agent-makeup-delete-scope-20261120.
+- 기준 제품 HEAD: 649acdaae3eb41bc2d6a75e69ae575d7d1976e0c. macos-main 지정 worktree에서 조사 시작 및 시험 배치별 clean 상태 확인.
+- 권위: docs/PRD.md §§1–14, docs/inferred-decisions-log.md 전체, 승인된 설계서의 관련 절, 실제 SQLite 구현 및 라우트/시험, 선행 Goal 커밋 계보. 과거 상태 문서는 현재 제품 상태의 증명이 아니다.
+- SQLite는 SIMULATION_MODE=sqlite의 로컬 제품 경로이다. 운영 MongoDB/Better Auth와 실제 외부 서비스는 이 감사의 실행 대상이 아니다.
+- A = 구현·검증 완료(현행 로컬 수락 시험 범위); B = 구현됐으나 검증 부족; C = 구현 미완료(일부 구현의 구체적 누락 포함); D = 사용자 결정 필요; E = 외부 연동 필요; F = 명시적 범위 제외.
+- A는 모든 가능한 입력·실제 브라우저·운영 검증 완료라는 뜻이 아니다. B의 소스상 우려는 실패 시험으로 재현된 결함과 구별한다. 검색 부재만으로 C를 부여하지 않는다.
+- PRD 요구사항별로 복합 요구를 분리했다. 행 수로 제품 완성률을 산출하지 않는다. 아래 작업 ID는 이 감사의 추적용이며 신규 요구 승인이나 권한 확대가 아니다.
+- 파일 경로 약칭: 아래 표의 SQLite 함수는 src/lib/simulation/sqlite.ts, sqlite-_ 시험은 src/lib/server/sqlite-_.test.ts, routes는 src/routes/ 아래를 뜻한다. 이들은 현재 저장소 기준 상대 경로이다.
+
+## 2. 현행 실행 증거
+
+| 실행                          | 파일 |    시험 | Dev MCP request ID                              |
+| ----------------------------- | ---: | ------: | ----------------------------------------------- |
+| SQLite 전용 정렬 목록 첫 14개 |   14 |   97/97 | 10dd2699-9b8c-4560-8753-ca6f1052d147            |
+| SQLite 전용 나머지            |   13 |   99/99 | 7225d632-d300-434f-aced-a61095f632e8            |
+| 그 외 추적 시험/스펙 첫 20개  |   20 | 124/124 | 1ee6a0ec-6917-4909-8593-eef25d761747            |
+| 그 외 나머지                  |   19 | 117/117 | 61c47fec-8c3b-42dd-9f33-6b1ff836fdbf            |
+| 합계                          |   66 | 437/437 | Experience 6270874d-466f-4be8-a3d6-f153cc188424 |
+
+실행은 git ls-files로 얻은 src/**/\*.test.ts 및 src/**/\*.spec.ts 중 SQLite 전용 27개와 그 외 39개를 비중복 분할하여 Vitest run --maxWorkers=6 --reporter=dot으로 수행했다. SQLite 전용 196건, 나머지 241건. 기존 모의 Mongo 거부 시험의 의도된 로그와 Node DEP0205 경고는 남아 있다. npm run check: 0 errors, 0 warnings, exit 0 (f6415393-9d37-4587-a85b-47251a2281ee; Experience 6628d4a4-d1bd-444c-b81b-af1e3155db22).
+
+현재 HEAD에서 전체 추적 시험을 실행했으나 신규 실패 재현용 테스트를 작성하지 않았다. 실제 브라우저, 외부 계정, 실제 발송/은행, 전체 build/전체 lint 및 독립 리뷰는 이번 문서 전용 회차에서 미실행. docs/current-status.md의 과거 152건 및 review_blocked는 현행 결과와 구분한다.
+
+## 3. PRD 요구사항별 추적표
+
+| ID / 근거                   | 요구                                                  | 상태 | 실제 구현·시험·잔여 연결                                                                                                                                                                                                                                    |
+| --------------------------- | ----------------------------------------------------- | ---- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| P01 §1                      | 다중 학원 및 로컬 데이터 영속화                       | A    | simulation-mode.ts, sqlite.ts, active-academy.ts; sqlite-academy-switch 및 각 scope 시험.                                                                                                                                                                   |
+| P02 §2                      | SvelteKit/TypeScript/DB 제품 구조                     | A    | 기존 라우트·SQLite 분기, package.json; 현재 타입 검사 통과. MongoDB/Better Auth 운영 전환은 E01.                                                                                                                                                            |
+| P03 §3                      | 서울 기준 일자, 원화 수납·정산                        | A    | src/lib/server/date-seoul.ts, 수납/출결/보강/정산; date-seoul, manual-payment, sqlite-attendance-scope, sqlite-makeup-scope.                                                                                                                                |
+| P04 §3                      | 모든 사용자 표시 시각의 서울 시간 준수                | C    | 상담 목록/상세와 문의 목록 ISO 문자열 절단이 UTC 표시에 해당. C03.                                                                                                                                                                                          |
+| P05 §§4–5                   | 로컬 고정 역할 인증·세션·학원 연결                    | A    | src/lib/server/auth.ts, hooks.server.ts, active-academy.ts; auth, rbac, sqlite-academy-switch.                                                                                                                                                              |
+| P06 §§4–5                   | 실제 인증, 소셜 제공자, 로그인/약관 연결              | E    | auth.ts, auth-social.ts, terms-gate.ts, routes/auth/sign-in 및 auth/accept-terms; SQLite 강제 mock. E01; 약관 내용 D09.                                                                                                                                     |
+| P07 §§6.1–6.2               | 역할·멤버십·학원 전환                                 | A    | active-academy.ts, rbac.ts, hooks.server.ts, Navigation.svelte; sqlite-academy-switch, rbac, active-academy. 구체적인 플랫폼 예외 B01/B02/B07.                                                                                                              |
+| P08 §§6.1–6.2               | 학원 단위 학생 CRUD                                   | A    | routes/students 및 sqlite-student-scope, 637466d.                                                                                                                                                                                                           |
+| P09 §§6.1–6.2               | 강사 CRUD                                             | A    | routes/teachers 및 sqlite-teacher-scope, 786bd6d.                                                                                                                                                                                                           |
+| P10 §§6.1–6.2               | 클래스 CRUD·강사 배정                                 | A    | routes/courses 및 sqlite-course-scope, 8b7c25d.                                                                                                                                                                                                             |
+| P11 §§6.1–6.2               | 수강 등록·종료·이력 보호                              | A    | routes/enrollments 및 sqlite-enrollment-scope, 531661b. 과거 cascade 제안은 현행 보호 계약으로 대체.                                                                                                                                                        |
+| P12 §§6.2,6.5               | 관리자·행정 업무, 강사 담당 반, 학부모 자녀 범위      | A    | 출결/보강/학생·학부모 연결/포털 및 대시보드 scope 시험. 정산의 비정상 관계 B03, 플랫폼 예외 B07 별도.                                                                                                                                                       |
+| P13 §§6.2,6.5               | 기존 학부모 계정 연결 및 강사의 담당 학생 연결        | A    | student/teacher parent-link 경로; sqlite-parent-link, sqlite-teacher-parent-link; d30620f, bd81941.                                                                                                                                                         |
+| P14 §6.2                    | 학부모 자녀별 조회·수납 영수증                        | A    | routes/p, routes/p/receipt/[id]; sqlite-parent-portal, sqlite-parent-receipt; 8d3d4b2, f1480c6.                                                                                                                                                             |
+| P15 §6.3                    | 로컬 멤버 디렉터리와 초대 메타데이터                  | A    | routes/settings/members, simulationCreateLocalInvite, local_academy_invites; sqlite-member-directory, sqlite-invite-accept-boundary; 36b3ea8, 1ed31c9. 원장 기록 R2.                                                                                        |
+| P16 §6.3                    | 위임 및 지정 대상 계정 관리                           | D    | 현행 멤버십/강사 연결과 일반 계정 권한은 위임 계약과 다름. D03.                                                                                                                                                                                             |
+| P17 §6.3                    | 초대 수락 및 실제 가입                                | D    | invite/accept 명시적 차단; 로컬 레코드는 토큰이 없는 local_only. D04/E01.                                                                                                                                                                                   |
+| P18 §6.4                    | 전체관리자 학원 생성                                  | A    | routes/platform/academies, sqlite-platform-academy-create; a51c0a2.                                                                                                                                                                                         |
+| P19 §6.4                    | 전체관리자 상태 변경/플래그/멤버 관리                 | B    | 기존 구현·기초 시험 존재. B01/B02.                                                                                                                                                                                                                          |
+| P20 §6.4                    | 플랫폼 진입·관리 화면 역할 가드                       | B    | 플랫폼 루트와 demo fallback 직접 진입 확인 필요. B07.                                                                                                                                                                                                       |
+| P21 §6.5                    | 대상별 인앱 공지 및 조회                              | A    | routes/communications, simulationCommunicationsData, routes/p; sqlite-announcements, 00ef519.                                                                                                                                                               |
+| P22 §6.5 및 2026-05-12 결정 | 소통 화면의 운영 통계                                 | C    | SQLite loader 집계 미반환 및 localTargeting 분기에서 기존 카드 숨김. C01.                                                                                                                                                                                   |
+| P23 §6.6                    | 학원 단위 학부모 포털/소통 기능 설정                  | A    | routes/settings/academy, sqlite-academy-settings, sqlite-communications-settings, sqlite-parent-portal, sqlite-announcements.                                                                                                                               |
+| P24 §6.6                    | 입금 자동화 플래그의 선택 학원 적용                   | A    | SQLite preview/stage/confirm, sqlite-deposit-preview. 기본값 상충 D06.                                                                                                                                                                                      |
+| P25 §6.6                    | 신규/미설정 학원 입금 자동화 기본값                   | D    | 현행 로컬 true 계약과 결정 로그 false 충돌. D06.                                                                                                                                                                                                            |
+| P26 §7.1                    | 학생×수강 청구, 수납·잔액                             | A    | routes/payments, simulationCreateInvoice, simulationPaymentsData, manual-payment, manual-payment-ui. R4–R6.                                                                                                                                                 |
+| P27 §7.1                    | 부분 수납/수납 이력·확인·재시도                       | A    | 790c988, 6559ee0, 64b387e, manual-payment, manual-payment-ui.                                                                                                                                                                                               |
+| P28 §7.1                    | 미납 삭제, 기한·설명 저장                             | A    | R4–R6, manual-payment 및 sqlite-parent-portal/receipt.                                                                                                                                                                                                      |
+| P29 §7.1                    | 비정상 청구·수강 관계의 조회 정합성                   | B    | 기존 수납 이력과 대시보드 잔액의 경계 시험 필요. B04.                                                                                                                                                                                                       |
+| P30 §7.2                    | 학생별·이벤트·임의 할인                               | D    | InvoiceLine/Payment 및 SQLite 청구 구조에서 할인 계약 미확정. D01.                                                                                                                                                                                          |
+| P31 §7.2                    | 카드 할부 기록·표시                                   | D    | 현행 청구/수납 모델에 해당 저장·표시 없음. D02.                                                                                                                                                                                                             |
+| P32 §7.3                    | 수기 입금·모의 수집·매칭 제안·확정·출처               | A    | sqlite-deposit-preview, manual-payment; 14106cf, aca06ff, 903a303, 5921e83, be296c3.                                                                                                                                                                        |
+| P33 §7.3                    | 실제 공식 은행 API                                    | E    | src/lib/server/banking 및 integrations-checklist.md. E02.                                                                                                                                                                                                   |
+| P34 §§7,11                  | 클래스별 정산 및 CSV                                  | B    | routes/reports/course-revenue 및 export, simulationCourseRevenueData, manual-payment, sqlite.test.ts. 정상 범위 구현; B03.                                                                                                                                  |
+| P35 §8                      | 출결 일시·상태·사유·담당 범위·수정 감사               | A    | routes/attendance, sqlite-attendance-scope, attendance-audit; 6ab0448.                                                                                                                                                                                      |
+| P36 §8                      | 보강 등록·삭제 및 담당 반, 서울 날짜                  | A    | routes/makeups, sqlite-makeup-scope, 33f17ef, 61ec6d4, 023c27c.                                                                                                                                                                                             |
+| P37 §8 및 2026-05-11 결정   | 보강 수정·감사 로그·캘린더                            | F    | 결정 로그에서 MVP 제외. 출결 감사와 구별.                                                                                                                                                                                                                   |
+| P38 §9                      | 관계 및 학원 귀속 데이터 모델                         | A    | SQLite membership, parent_student_links, attendance/makeup의 enrollment 경유 귀속, 범위 시험. 보완 사항 B02–B04, C02.                                                                                                                                       |
+| P39 §10                     | 실제 제품 페이지·라우팅                               | A    | /students, /teachers, /courses, /enrollments, /attendance, /makeups, /payments, /reports, /communications, /leads, /p, /settings/academy, /settings/members, /platform 및 문의/신청. PRD의 경로 예시는 별도 alias 요구로 취급하지 않음. 직접 접근 경계 B07. |
+| P40 §11                     | 반응형 내비게이션 및 역할별 기본 UI                   | A    | Navigation.svelte, navigation-responsive.test.ts, 0d023c2, R7/R8.                                                                                                                                                                                           |
+| P41 §11                     | 강사 담당 반 및 상위 스태프 대시보드                  | A    | simulationTeacherDashboard, simulationDashboard; sqlite-teacher-dashboard; R7/R8.                                                                                                                                                                           |
+| P42 §11                     | 데이터 밀도 2–3안 및 현업 선택                        | D    | 현재 화면 구현이 변형 계약/선택 완료를 증명하지 않음. D05.                                                                                                                                                                                                  |
+| P43 §§11–12                 | 실제 브라우저·접근성·통합 수락                        | B    | 현행 66개 시험 통과; 현재 SHA 브라우저 수락 별도. B06.                                                                                                                                                                                                      |
+| P44 §12                     | 로컬 자동 시험·타입 검사                              | A    | 현재 437/437, 0 errors/0 warnings. 전체 build/lint 미실행.                                                                                                                                                                                                  |
+| P45 §12                     | 실계정·실제 제공자 통합 검증                          | E    | 실계정 E2E 및 Secrets 필요. E04.                                                                                                                                                                                                                            |
+| P46 §13                     | 개발 절차 및 문서 유지                                | F    | 제품 기능 추가 대상 아님; 기존 agent 정책 및 이 문서의 실행 증거.                                                                                                                                                                                           |
+| P47 §14                     | 다학원 전환                                           | A    | P07과 동일 완료 기능. 중복 작업 금지.                                                                                                                                                                                                                       |
+| P48 §14                     | 위임·추가 공지 세그먼트·은행·약관·운영 bootstrap 결정 | D    | 기존 기능은 유지. D03, D08, D09 및 E01/E02.                                                                                                                                                                                                                 |
+
+## 4. 승인 설계별 확장 요구
+
+근거: docs/superpowers/specs/2026-05-28-platform-and-academy-leads-design.md, 2026-05-15-invite-email-design.md, 2026-05-19-invite-sms-phone-design.md, 2026-05-19-live-oauth-design.md. 해당 설계의 관련 절과 실제 소스를 대조했다.
+
+| ID / 근거                             | 요구                                                            | 상태 | 증거/잔여                                                                                                    |
+| ------------------------------------- | --------------------------------------------------------------- | ---- | ------------------------------------------------------------------------------------------------------------ |
+| S01 플랫폼·Lead §2                    | 공개 학원 문의 저장·큐·상태·연락/거절                           | A    | fd7f6ad, d1ed651, a5ea44f, e1458c7; sqlite-academy-inquiry, sqlite-platform-inquiries.                       |
+| S02 플랫폼·Lead §2                    | trial 승인 및 기간 기본 7일, 원장 초대 기록                     | A    | R2 e616ee4; sqlite-platform-inquiries. 로컬 메타데이터만.                                                    |
+| S03 플랫폼·Lead §2                    | trial → active 정식 승인                                        | A    | R1 a958dfb; sqlite-platform-inquiries.                                                                       |
+| S04 플랫폼·Lead §2                    | 만료 업무 차단·안내 및 기존 예외                                | A    | R3 5b4ab2b, 명시 선택 쿠키 및 요청 경계; sqlite-trial-expiry. 쿠키 없는 경우 B05, 연락 CTA D08.              |
+| S05 플랫폼·Lead §3                    | 학원별 공개 상담 신청 및 내부 목록·등록                         | A    | 057967e, b8a04a5; sqlite-lead-scope.                                                                         |
+| S06 플랫폼·Lead §3                    | 상담 상태·상세·메모·종료 사유                                   | A    | 9c80271, 25f5336, dddecb0; sqlite-lead-detail, sqlite-lead-scope.                                            |
+| S07 플랫폼·Lead §3                    | 학생 전환 및 최초 수강일                                        | A    | 77924be, ab80347; sqlite-lead-convert, sqlite-lead-enrollment.                                               |
+| S08 플랫폼·Lead §3.2                  | 직접 등록 스태프 createdByUserId                                | C    | SQLite schema/insert 누락, Mongo 기존 등록은 actor 저장. C02.                                                |
+| S09 플랫폼·Lead §§3.2,6               | 선택적 담당자 및 같은 전화번호 최근 표시                        | D    | assignedToUserId 선택 계약; 동일 번호 자동 병합 제외. 최근순 목록 존재, 별도 동일 번호 표시의 의미 결정 D08. |
+| S10 초대 이메일/SMS §§6–7             | 로컬 메타데이터 생성                                            | A    | P15와 동일. 실제 수락·재발송/철회 전체 흐름 완료 아님.                                                       |
+| S11 초대 이메일/SMS §§6–7             | 플랫폼/학생 화면 초대 기록·철회 경로                            | D    | 플랫폼 목록 빈 초대 배열, SQLite 전용 경로 미구현; 학생 초대 명시 차단. D07. Mongo 전이 방지 B08은 별도.     |
+| S12 초대 이메일/SMS, OAuth 설계       | 스태프 이메일 일치, 부모 토큰 수락, 만료·일회 사용              | D    | SQLite 수락 차단 자체는 검증 완료. 진짜 수신자 신원/토큰 계약 D04 필요.                                      |
+| S13 알림·동의 설계 및 2026-09-10 결정 | 학부모 로컬 이메일 수신 설정                                    | A    | routes/p/settings, sqlite-parent-settings; e4af90b.                                                          |
+| S14 알림·동의                         | 부모 연락처/SMS/푸시 동의 및 실제 채널 연결                     | D/E  | 로컬 이메일 이외 설정은 별도 계약 D07; 실제 발송 E03.                                                        |
+| S15 플랫폼·Lead §6                    | 실제 trial 기간 중 외부 발송 제한                               | E    | 로컬은 외부 발송 경로 차단. 실제 운영 발송 연결 후 별도 시험 E03.                                            |
+| S16 설계의 제외 범위                  | 자동 수강/자녀 연결, slug/커스텀 도메인, 자동 연장 및 자동 병합 | F    | 현재 승인된 수동 절차 보존; 새 요구로 선정하지 않음.                                                         |
+
+## 5. 실행 가능한 잔여 작업 — 검증 보완(B) 및 누락 구현(C)
+
+우선순위는 감사자가 제안한 실행 순서이다. P0 = 기존 권한/격리/읽기 정합성, P1 = 이미 명시된 로컬 제품 계약 누락, P2 = 통합 검증. B 항목은 먼저 격리 fixture에서 현재 계약 위반 재현 여부를 확인하고 필요한 최소 변경만 한다. 현재 시험이 통과했다는 이유로 새 수락 조건도 통과했다고 판정하지 않는다.
+
+### B01 (P0) 플랫폼 학원 상태·기능 플래그 변경
+
+- 근거: PRD §§6.4,6.6, 플랫폼·Lead §2의 상태 전이.
+- 소스: src/routes/platform/academies/+page.server.ts의 deactivateAcademy, reactivateAcademy, updateFlags; sqlite.ts의 simulationUpdateAcademyStatus, simulationUpdateAcademyFlags. 실제 기존 helper가 대상 ID를 받고 변경하며, 호출자 재검증 계약은 생성 경로만큼 강하지 않다. 필수 ID 없는 SQLite 요청에서 Mongo 분기로 내려가는 조건도 확인했다.
+- 부족: persisted actor/선택의 재검증, 입력 유효성, 상태 전이 및 SQLite fail-closed 경계. 기존 생성 및 trial 승인 R1/R2는 재작성 금지.
+- 검증: 권한 철회/stale locals, 타 역할, 누락·중복·위조 필드, demo 비활성 금지, inactive만 재활성, trial 전이 불변, 대상 외 데이터/플래그 보존, Mongo 미호출. 기존 src/lib/simulation/platform.test.ts 및 sqlite-platform-academy-create, sqlite-platform-inquiries 회귀.
+- 선행조건: 기존 플랫폼의 demo 선택 계약 및 전체관리자 전역 관리 권한 유지. 다른 학원 선택에서 플랫폼 신규 허용 금지. D06 기본값 결정과 독립 진행 가능.
+
+### B02 (P0) 플랫폼 기존 멤버 관리 검증
+
+- 근거: PRD §§6.2–6.4 및 원장 초대 전용 원칙.
+- 소스: src/routes/platform/academies/[academyId]/members/+page.server.ts, mutateSimulationMember, simulationAcademyMembersData, simulationMutateMember; memberships schema. 기존 마지막 super_admin 보호/동일 학원 강사 연결 조건이 있으나 helper는 actor 인자를 받지 않는다. user_id 외래키가 없으며 기존 platform.test.ts에서 존재하지 않는 lane-member 등록을 허용한다.
+- 부족: 실제 사용자/actor/role 검증과 검사-쓰기 원자성, 불일치 관계 처리. 미등록 ID를 허용하는 과거 시험은 현행 신원 계약의 안전성 증명이 아니다.
+- 검증: revoked/stale role, 존재하지 않는 사용자, 타 학원 강사, 중복, 마지막 super_admin, 대상 외 변경 없음, 부모 링크 삭제 경계와 기존 계정 연결 회귀.
+- 선행조건: 기존 계정 관리와 새 원장 계정 생성은 분리. 허용할 직접 멤버 추가 역할/신원 계약이 불명확하면 D03/D07 사용자 확인. 권한 확대/원장 초대 우회 금지.
+
+### B03 (P0) 클래스 정산과 CSV의 담당·학원 관계
+
+- 근거: PRD §§6.5,7,9,11.
+- 소스: src/routes/reports/course-revenue/+page.server.ts, src/routes/reports/course-revenue/export/+server.ts, simulationCourseRevenueData. 현행 호출자는 simulationUser로 확인하지만 R7의 정확한 역할/연결 재검증과 동일하지 않다. SQL의 c.teacher_id 조건은 유효한 같은 학원 teacher join을 보장하지 않으며 학생과 청구의 수강 관계 일치를 모두 검사하지 않는다.
+- 부족: 비정상 데이터 관계와 stale actor에 대한 조회 경계. 소스상 조건 누락이며 이번 회차에 실패 재현 시험을 작성하지 않았다.
+- 검증: 정상 담당 반/다른 담당 반/다른 학원, null·비정상 연결, orphan·cross-tenant 및 학생 불일치 청구, 월 경계·부분 수납 금액, CSV/화면 동일 범위. 기존 manual-payment, sqlite.test.ts, sqlite-trial-expiry 회귀.
+- 선행조건: 담당 반 정산의 기존 허용 범위 유지. 학원 전체 재무를 강사에게 공개하지 않는다.
+
+### B04 (P0) 기존 수납·대시보드 재무 읽기 정합성
+
+- 근거: PRD §§6.5,7.1,9.
+- 소스: simulationPaymentsData, simulationFinanceActor, simulationDashboard, src/routes/payments/+page.server.ts. 수납 조회의 left join은 동일 학원 enrollment를 확인하지만 일부 관계에서는 invoice.student_id와 enrollment.student_id의 일치를 강제하지 않는다.
+- 부족: 손상 관계의 목록/이력/잔액 처리 계약과 현행 정상·레거시 이력 유지에 대한 직접 시험. 현재 실제 타 학원 정보 누출 재현 결과는 없다.
+- 검증: 잘못된 연결, orphan, 정상 역사 기록 보존, 수기/부분/매칭 수납 금액 및 입금 provenance, 다른 학원 불변. manual-payment, sqlite-deposit-preview, sqlite-parent-receipt, sqlite-teacher-dashboard 회귀.
+- 선행조건: 유효하지 않은 이력을 임의 삭제/누락하지 않는다. 동작 불일치를 재현한 뒤 최소 수정, 보존 정책 모호 시 사용자 결정.
+
+### B05 (P1) 체험 만료 안내의 쿠키 경계
+
+- 근거: 플랫폼·Lead §2.4–2.5 및 R3 승인 범위.
+- 소스: src/hooks.server.ts, src/lib/server/active-academy.ts, simulationExpiredStaffRole, src/routes/trial-expired/+page.svelte.
+- 부족: 명시 선택 쿠키가 없는 만료 전용 멤버십의 안내 동작 검증. R3의 선택 쿠키 차단/안내 구현은 완료.
+- 검증: 만료된 단일 학원, 복수 학원 중 유효한 선택, 만료/비활성 구분, 허용된 전체관리자/학부모 예외, 요청 차단 및 데이터 불변.
+- 선행조건: 만료된 권한을 복구하거나 새 기본 학원 접근 권한을 만들지 않는다. 실제 연락처 CTA는 D08.
+
+### B06 (P2) 현행 제품 통합 수락 및 접근성
+
+- 근거: PRD §§11–12 및 기존 Simulith 검증 계획.
+- 소스: src/lib/components/Navigation.svelte 및 현행 각 라우트; docs/current-status.md, docs의 Simulith 이력, navigation-responsive.test.ts.
+- 부족: R9 기준 SHA에서 역할별 실제 브라우저 화면·키보드·반응형·폼 전환 및 통합 업무 수락 미실행. 과거 성공은 현재 실기 성공이 아니다.
+- 검증: 격리 합성 DB를 쓰는 브라우저로 관리자·행정·강사·학부모·전체관리자의 허용/거부, 학원 전환, 출결·수납·Lead·문의·대시보드 핵심 플로, 좁은 화면과 포커스. 전체 lint/build 및 독립 감사.
+- 선행조건: 기존 운영 프로세스/DB를 건드리지 않는 검증 계획과 승인된 실행 환경. 실계정/외부 채널은 E04.
+
+### B07 (P0) 플랫폼 직접 라우팅 및 선택 경계 확인
+
+- 근거: PRD §§6.4,10.
+- 소스: src/lib/server/active-academy.ts의 simulationRouteAllowed, src/routes/+layout.server.ts, src/routes/platform/+page.svelte. demo 일반 경로 fallback과 플랫폼 링크만 있는 루트에서 비전체관리자 직접 접근 경계를 확인해야 한다. 하위 관리 화면은 별도 서버 역할 검사 존재.
+- 부족: 루트/레이아웃/직접 요청 접근 경계에 대한 현행 fixture. 링크 화면 접근 가능성은 소스 판단이며 관리 데이터 유출을 재현한 것은 아니다.
+- 검증: demo/non-demo별 role, parent redirect, route 직접 GET/POST, 권한 철회 및 기존 플랫폼 경로. 안내문 simulationScopeLimited의 현행 지원 범위도 확인.
+- 선행조건: 플랫폼 권한 확대 금지; 새로운 non-demo 플랫폼 지원은 별도 승인.
+
+### B08 (P0) 미지원 초대 액션의 SQLite 실행 경계
+
+- 근거: PRD §6.3, 승인 초대 설계 및 R3의 수락 금지.
+- 소스: src/routes/platform/academies/[academyId]/members/+page.server.ts의 createInvite/resendInvite/revokeInvite는 Mongo 경로; 학생 편집의 parentInviteSupported=false 및 직접 액션 차단, settings/members는 로컬 생성 전용, simulationRouteAllowed는 invite/accept 차단.
+- 부족: 플랫폼 직접 호출에서 SQLite 명시 차단 또는 기존 승인된 local_only 경로만 호출한다는 보장. 실제 외부 호출 재현 금지.
+- 검증: SQLite role별 직접 요청, 유효/비정상 ID, forged/stale/foreign scope, mock Mongo/발송 호출 0, 기존 로컬 초대·수락 경계 불변.
+- 선행조건: D04/D07 확정 전 안전한 미지원 경계만 처리. 토큰 발행·신원 변경·발송·멤버십 부여 금지.
+
+### C01 (P1) SQLite 소통 통계
+
+- 근거: PRD §§6.5,11, 결정 로그 2026-05-12 소통 통계 및 후속 Lead 카드.
+- 소스: simulationCommunicationsData, src/routes/communications/+page.server.ts 및 +page.svelte. Mongo loader에 부모 연결/계정/학생 및 Lead 상태 카운트가 있으나 SQLite 반환에 해당 카운트가 없고 기존 카드가 !data.localTargeting에서만 표시된다.
+- 부족: 현재 학원에 한정된 기존 카드의 실제 집계 연결. 공지 발행/타게팅 자체는 완료, 재작성 금지.
+- 검증: 두 학원, 빈 데이터, 실제 등록·전환·연결 건수, 비정상/철회된 관계, 기능 플래그 OFF, 기존 admin/office 접근 범위 및 공지 회귀; 민감 연락처 노출 금지.
+- 선행조건: 현행 소통 권한 및 집계 의미 유지. 새 통계 프레임워크나 역할 추가 없음.
+
+### C02 (P1) 상담 직접 등록자의 provenance
+
+- 근거: 플랫폼·Lead §3.2 createdByUserId(staff 입력 시), 기존 Mongo create의 actor 기록.
+- 소스: sqlite.ts의 leads schema, simulationCreateLead, routes/leads/+page.server.ts. 기존 SQLite insert에는 실제 등록자 필드가 없다.
+- 부족: 기존 승인 스태프가 직접 등록할 때 검증된 actor의 ID 저장. 기존 레코드 등록자 추측 금지; 공개 신청의 actor 기록을 억지로 만들지 않는다.
+- 검증: 새 staff 행의 실제 actor, web 행 null, 기존 행 보존, 위조 actor/타 학원/권한 철회, 기존 상담 상태·메모·전환·최초 수강일 회귀.
+- 선행조건: additive migration, 기존 계약 재사용. 선택적 담당자 배정 D08과 독립.
+
+### C03 (P1) 서울 시간대 표시
+
+- 근거: PRD §3.
+- 소스: src/routes/leads/+page.svelte, src/routes/leads/[id]/+page.svelte, src/routes/platform/inquiries/+page.svelte의 formatDateTime/ISO 절단. UTC 저장값을 시간대 변환 없이 표시하는 부분 확인.
+- 부족: 기존 날짜 도우미 또는 서울 시간 포매터를 사용한 표시. UTC 저장 자체는 유지.
+- 검증: UTC 15:00 전후의 서울 날짜 변경, 월/연 경계, null/잘못된 입력, 기존 상담·문의 리스트/상세 표시. 다른 화면의 문제까지 확인한 것으로 일반화하지 않는다.
+- 선행조건: PRD 기존 서울 시간 기준. 데이터 변경·스케줄러 추가 없음.
+
+## 6. 사용자 결정 원장 — 구현 착수 전 승인 필요
+
+| ID                           | 근거 및 실제 소스                                                                                                                              | 결정할 계약                                                                                                                              | 승인 후 검증                                                                    |
+| ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| D01 할인                     | PRD §7.2; InvoiceLine/Payment 모델 및 SQLite 청구 schema/폼에 확정 할인 데이터 계약 없음                                                       | 학생·이벤트·임의 적용 범위, 정액/정률, 중복 순서·반올림·최대액, 수납 이후 변경/이력 보존                                                 | 금액 경계, 권한/학원 격리, 부분수납·매칭·영수증·정산 회귀                       |
+| D02 카드 할부                | PRD §7.2; 실제 청구/수납 필드 및 UI에 할부 기록·표시 경로 없음                                                                                 | 청구/수납 중 귀속 단위, 개월수 허용범위, 일시불/미기록 구분, 표시 위치; 기록만                                                           | 금액 불변, 입력·표시, 과거 행, 권한/학원 격리                                   |
+| D03 위임                     | PRD §§6.3,14; rbac, memberships, 강사 연결 및 설정 경로                                                                                        | 부여자/수임자/행위/대상/기간·철회·감사, 기존 역할과 관계; 직접 원장 계정 부여 금지                                                       | 허용과 거부 조합, 철회, 중복, 대상 외 불변                                      |
+| D04 초대 수락                | 이메일/SMS/OAuth 설계, auth.ts의 고정 mock, invite/accept 차단, local_academy_invites의 local_only                                             | 신뢰 가능한 신원, 스태프 이메일 일치·부모 토큰, 일회/만료/재발급·철회, 로그인 계약. 현재 mock으로 임의 사용자 생성 금지                  | 합성 수신자 신원·토큰 일치/불일치/만료/재사용, 원자성, 기존 차단·자녀 연결 분리 |
+| D05 데이터 밀도              | PRD §11; 현행 Svelte 화면 및 반응형 내비                                                                                                       | 2–3안의 비교 대상 화면, 평가 기준, 최종 현업 선택; 저장 방식 필요 여부                                                                   | 동일 데이터/동작, 모바일·키보드·가독성, 사용자 선택 확인                        |
+| D06 billingAutoImport 기본값 | 결정 로그 2026-09-10 false; simulationAcademiesData COALESCE(...,1), preview/stage/confirm 및 settings 초기값 true, 기존 시험도 true 계약 유지 | 기존 학원 미설정과 신규 학원의 기본값 및 이전 정책. 현재 데이터 임의 변경 금지                                                           | 새/기존/명시 ON/OFF, 읽기/변경/매칭 일치, 기존 청구·입금 보존                   |
+| D07 초대 생명주기·부모 설정  | 초대 이메일/SMS §§6–7, settings/members의 local create, platform inviteRows 빈 값, 학생 초대 차단, p/settings 이메일 동의                      | 플랫폼/학생 기록 생성·조회·취소의 승인 범위/역할·원장 보호; 연락처/SMS/푸시 동의의 로컬 기록 계약. 실제 수락 D04 및 발송 E03과 분리      | 재사용 local_only 레코드, 만료·철회, 스코프·동의 변경, 외부 호출 0              |
+| D08 안내·선택적 UX           | 플랫폼·Lead §§2–3,6, PRD §14; trial-expired 연락처 준비 중, Lead 목록 최근순·전화번호 표시                                                     | 실제 연락처/CTA, 선택적 담당자 배정, 동일 번호 최근 건 별도 표시 여부, 기존 all/course/student 외 공지 세그먼트 및 행정 설정 권한의 범위 | 승인된 연락처/타게팅·담당 범위, 독립 역할/학원 검증; 자동 병합/권한 확대 없음   |
+| D09 약관·운영 초기화         | PRD §§5,14, OAuth 설계; auth/accept-terms, terms-gate, 기존 seed                                                                               | 약관·개인정보 문구·버전/철회, 실제 super_admin 초기 신원 및 bootstrap 절차                                                               | 버전별 동의, 철회·접근 경계, 실제 초기 계정 보호; 로컬 seed와 구별              |
+
+D 항목의 확정되지 않은 세부 계약은 이 문서에서 설계하지 않는다. 특히 할인·카드 할부는 R5에서 보류한 계약이며, 부분 수납과 카드 할부는 다른 요구사항이다.
+
+## 7. 외부 연동 원장(E)
+
+| ID  | 근거·소스                                                                                        | 부족 및 선행조건                                                                                | 필요한 검증                                                                         |
+| --- | ------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| E01 | PRD §§4–5, OAuth 설계; auth.ts, auth-social.ts, terms-gate.ts, auth/sign-in, auth/accept-terms   | 실제 인증 DB/서비스 선택 및 OAuth 3종 등록, callback, secret, D04/D09. SQLite는 고정 mock       | 실제 계정 로그인/로그아웃, 세션·역할 분리, 동의, 초대 수락. 승인된 테스트 계정·환경 |
+| E02 | PRD §§6.6,7.3; src/lib/server/banking, integrations-checklist.md                                 | 공식 은행 API 계약, 인증·키·콜백/서명·계좌 범위, 제공자 샌드박스, D06                           | API 오류·중복·재시도·만료·재조정·트라이얼 차단, 승인된 테스트 거래. 스크래핑 금지   |
+| E03 | 이메일/SMS/알림 설계; invite-mail.ts, invite-sms.ts, parent-notify-email/sms/push.ts, p/settings | SMTP/SMS/Web Push 제공자/발신자/키/템플릿·실제 동의, D07/D09. 현재 로컬 알림 선호와 발송은 별개 | 모의/실발송 결과 구분, 실제 수신 동의·실패·재시도·trial 제한, 승인된 수신자만       |
+| E04 | PRD §12 및 외부 연동 체크리스트                                                                  | 실제 계정 E2E, 운영 배포/환경 승인, 비밀값 안전 취급                                            | 격리 스테이징 실기, 독립 보안 검토, 사용자 승인 후 운영 확인                        |
+
+외부 연동을 실시하지 않은 것은 로컬 수납·모의 입금·공지의 미구현을 의미하지 않는다. 외부 승인 없이 관련 작업을 자동 선택하지 않는다.
+
+## 8. 명시적 범위 제외(F) 및 중복 금지
+
+- 자동 청구·실제 카드 결제·할부 수납 스케줄러·자동 과금; R5의 기록/표시 범위만 유지.
+- 보강 수정·감사 로그·캘린더 연동(2026-05-11 결정 로그). 출결 감사는 완료.
+- 학생 계정 자동 생성, 학부모 자녀 자동 연결, 전화번호 엄격 일치/OTP, 자동 중복 병합, 학원 slug/커스텀 도메인, trial 자동 연장, Lead enrolled 별도 상태 추가. 승인 플랫폼·Lead 및 초대 설계의 제외 범위 유지.
+- SQLite에서 실제 원장 계정 직접 생성 또는 권한 확대, 임의 토큰 수락, 임의 외부 발송 금지.
+- MongoDB 제품 수정·배포, 운영 환경 변경 및 push/merge는 R9 범위 제외.
+- 과거 결정 로그의 범위 제외라도 이후 사용자 승인으로 완료한 부분 수납, 타겟 공지 등은 현행 완료 계약이 우선한다. 이전 미구현 기록을 그대로 재사용하지 않는다.
+
+### 이전 Goal 및 R1–R8 완료 증거
+
+선행 Goal의 현행 계보에 포함된 구현 단위(짧은 SHA는 git log에서 확인): 637466d 학생, 786bd6d 강사, 8b7c25d 클래스, 531661b 수강, 5433bf9 학원 전환, 6ab0448 출결/감사, 33f17ef/61ec6d4/023c27c 보강, d30620f/bd81941 부모 연결, 8d3d4b2/f1480c6 포털·영수증, e4af90b/8e51ccd/1115f29 설정, 00ef519 대상별 공지, 790c988/6559ee0/64b387e 수납, 14106cf/aca06ff/903a303/5921e83/be296c3 입금, b8a04a5/9c80271/77924be/ab80347/057967e/dddecb0/25f5336 상담, 36b3ea8/1ed31c9/f9fb95b 초대 기록·차단, fd7f6ad/d1ed651/a5ea44f/e1458c7/a51c0a2 플랫폼, 0d023c2 반응형 내비.
+
+| 회차 | 검증된 구현                                 | 커밋                                     |
+| ---- | ------------------------------------------- | ---------------------------------------- |
+| R1   | 정식 승인                                   | a958dfb558ef14516d7e5c01ed8a19cd5ce216f3 |
+| R2   | 체험 승인 및 로컬 원장 초대 메타데이터      | e616ee49166a9232afe7cc1eb01579f4b2173dcf |
+| R3   | 만료된 명시 선택의 스태프 접근 차단 및 안내 | 5b4ab2b9c188d8237e2a14c18199ccc1a64f94ce |
+| R4   | 수납 이력 없는 미납 삭제                    | af9411d95c149729dfb1996150ad19d608f4dc78 |
+| R5   | 납부기한 저장·표시                          | e5df23e08d4d13c51434117671efa7d5de6cc8c6 |
+| R6   | 청구 설명 저장·표시                         | 269cb51731de8e2eba0a8827531173b6040dd988 |
+| R7   | 강사 담당 반 대시보드                       | ead8f98693c3e176bdd5230fc5bda4ddeb7d1eca |
+| R8   | 상위 스태프 미매칭·보강 대시보드            | 649acdaae3eb41bc2d6a75e69ae575d7d1976e0c |
+
+현재 66개 시험 전체 통과. 기존 구현을 재작성하는 새 작업을 만들지 않는다. B/C의 국소적인 잔여 계약만 검증 및 구현 후보이다.
+
+## 9. 다음 실행 순서 및 종료 기준
+
+1. B01, B02, B03, B04, B07, B08을 독립적으로 재현·최소 수정하거나 근거로 종료 판정한다. 먼저 권한/학원 격리 및 SQLite 경계.
+2. C01, C02, C03을 각각 하나의 논리적 기능 단위로 처리한다. B05는 만료 안내 경계에 한해 보완한다.
+3. D01–D09는 사용자 결정 전 구현하지 않으며, E01–E04는 승인·환경 조건 전 실행하지 않는다.
+4. B06 현재 HEAD 통합 검증으로 제품 후보를 확인한다. 각 변경의 필요성, 직접 시험, 회귀, 실제 HEAD 및 Experience를 기록한다.
+5. 이 원장은 감사의 산출물이지 모든 기능을 승인한 새 PRD가 아니다. 별도 계약 필요 항목은 결정 전 보류한다. 현재 제품 출시 완료 판정도 아니다.
+
+## 10. 조사 영수증과 한계
+
+| 조사                           | Dev MCP request ID                                                         |
+| ------------------------------ | -------------------------------------------------------------------------- |
+| 기준 HEAD/경로/PRD/계보        | 75995755-52e5-4a41-be1b-82c51be35a61                                       |
+| 결정 로그 전·후반 및 과거 상태 | d12cb29d-f024-410b-a793-9d76d976fafc, 1192b1b8-4584-4af4-9cdd-bb8bab3783e1 |
+| 승인 플랫폼·Lead 설계, hook    | a2578fbd-93f1-4a58-8754-5bf20c90b5ef                                       |
+| 플랫폼/정산/인증               | 48d0cfd3-213c-43f3-9622-ffa7d7e912de                                       |
+| 부모/소통/상담/설정            | a7b5c4cf-4687-49ab-bfea-07c731afcbad                                       |
+| 실제 SQL/역할/라우트           | e905d632-7e83-41df-82c4-1cec9a470d15                                       |
+| 설계 주요 절/플래그 상충/시험  | ac37751c-bc64-4f21-b7a5-40a77a4b6ab2, 4daac3e8-97e0-4bea-9a1f-a497828cb0ad |
+| 실제 함수/부모/시험            | c238d288-d3c8-4211-a85c-54db4769fe0e                                       |
+| 플랫폼/학생 초대/시험          | 8a0dc4ec-d652-4211-a85c-54db4769fe0e, 4aad8d16-5547-4642-9c72-5391cc71b995 |
+| 수납/Lead/문의 표시            | 1fc70e39-10a2-4c05-86ed-972be87494b8, bd86bfe3-1427-4097-ad04-752513a05820 |
+
+읽기 명령 814f5353-0aa8-496f-b46e-c9360a37d2f8은 exit 1, 반환 projection의 stdout 비어 있음. 원인 미확정, 좁은 읽기 명령으로 조사 지속. 실패 Experience df7b0502-e8fa-49a5-9085-f8585d9c0904, 후속 90e84db6-2f22-4cd9-88f0-7279835b5572.
+
+PRD 전체 요구 범주를 분해하고 실제 관련 구현과 시험을 확인했다. 저장소 전체 모든 코드 행, 모든 설계서 모든 문장, 모든 실행 분기 및 브라우저 동작까지 전수 실기 검증한 것은 아니다. 미확정 사항은 D/E/B로 유지한다. 소스상 위험을 신규 실패 재현 완료로 표시하지 않는다. 이 회차는 문서만 변경하며 외부 연동, 제품 소스 수정, push, merge, 배포 또는 운영 변경을 하지 않는다.
