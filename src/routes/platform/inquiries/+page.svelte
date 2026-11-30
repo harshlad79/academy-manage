@@ -55,8 +55,8 @@
 			>/academy-inquiry</a
 		>) 접수 건을 검토합니다.
 		{#if data.localReadOnly}
-			SQLite에서는 조회, 상태 필터, 연락 완료 표시, 거절과 체험 학원의 정식 승인을 지원합니다. 체험
-			승인·초대는 지원하지 않습니다.
+			SQLite에서는 체험 승인 시 로컬 원장 초대 기록만 생성합니다. 이메일 발송·초대 수락은 지원하지
+			않습니다.
 		{:else}
 			체험 승인 시 원장 <span class="font-medium">academy_admin</span> 이메일 초대가 생성되며, trial 기간에는
 			외부 메일이 차단되므로 수락 링크를 복사해 전달하세요.
@@ -167,10 +167,21 @@
 												거절
 											</button>
 										</form>
-									{:else if !row.canMarkContacted && !row.canApproveActive}
+									{:else if !row.canMarkContacted && !row.canApproveActive && !row.canApproveTrial}
 										<span class="text-xs text-gray-500">조회 전용</span>
 									{/if}
 								{:else if row.status === 'new' || row.status === 'contacted'}
+									<form method="POST" action="?/reject" class="inline">
+										<input type="hidden" name="inquiryId" value={row.id} />
+										<button
+											type="submit"
+											class="text-sm font-medium text-red-600 hover:text-red-800"
+										>
+											거절
+										</button>
+									</form>
+								{/if}
+								{#if row.canApproveTrial}
 									<form
 										method="POST"
 										action="?/approveTrial"
@@ -191,15 +202,6 @@
 											class="text-sm font-medium text-indigo-600 hover:text-indigo-800"
 										>
 											체험 승인
-										</button>
-									</form>
-									<form method="POST" action="?/reject" class="inline">
-										<input type="hidden" name="inquiryId" value={row.id} />
-										<button
-											type="submit"
-											class="text-sm font-medium text-red-600 hover:text-red-800"
-										>
-											거절
 										</button>
 									</form>
 								{/if}
@@ -260,7 +262,11 @@
 										</div>
 									{/if}
 								</dl>
-								{#if !data.localReadOnly && row.inviteAcceptUrl}
+								{#if data.localReadOnly && row.inviteExpiresAt}
+									<p class="mt-4 text-xs text-gray-600">
+										원장 로컬 초대 기록 · 만료(UTC): {row.inviteExpiresAt} · 발송·수락 미지원
+									</p>
+								{:else if !data.localReadOnly && row.inviteAcceptUrl}
 									<div class="mt-4 rounded-md border border-sky-200 bg-sky-50/80 p-3">
 										<p class="text-xs font-medium text-sky-950">
 											원장 초대 수락 링크 (trial 중 메일 차단)

@@ -26,6 +26,7 @@ import {
 	simulationMarkInquiryContacted,
 	simulationRejectInquiry,
 	simulationApproveInquiryActive,
+	simulationApproveInquiryTrial,
 	isLocalInquiryId
 } from '$lib/simulation/sqlite';
 import { validDirectoryFields } from '$lib/server/sqlite-student-scope';
@@ -158,6 +159,7 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 				region: d.region,
 				memo: d.memo ?? null,
 				status: d.status as AcademyInquiryStatus,
+				canApproveTrial: d.status === 'new' || d.status === 'contacted',
 				canApproveActive: d.status === 'trial',
 				canMarkContacted: d.status === 'new',
 				canReject: d.status === 'new' || d.status === 'contacted',
@@ -224,9 +226,49 @@ export const actions: Actions = {
 	},
 
 	approveTrial: async ({ request, locals, url }) => {
-		ensurePlatformSuperAdmin(locals);
-		if (isSqliteSimulationMode())
-			return fail(403, { error: 'SQLite 학원 등록 문의는 조회만 지원합니다.' });
+		const membership = ensurePlatformSuperAdmin(locals);
+		if (isSqliteSimulationMode()) {
+			if (locals.simulationAcademyId !== 'academy-demo')
+				return fail(403, { error: '플랫폼 문의 처리 권한이 없습니다.' });
+			let fd: FormData;
+			try {
+				fd = await request.formData();
+			} catch {
+				return fail(400, { error: '잘못된 문의 입력입니다.' });
+			}
+			const id = fd.get('inquiryId');
+			if (!validDirectoryFields(fd, ['inquiryId', 'trialDays']) || !isLocalInquiryId(id))
+				return fail(400, { error: '잘못된 문의 입력입니다.' });
+			const raw = fd.get('trialDays');
+			const days =
+				raw === null || raw === ''
+					? DEFAULT_TRIAL_DAYS
+					: typeof raw === 'string' && /^[0-9]+$/.test(raw)
+						? Number(raw)
+						: NaN;
+			if (!Number.isSafeInteger(days) || days < 1)
+				return fail(400, { error: '체험 기간은 1일 이상의 정수로 입력하세요.' });
+			let result: ReturnType<typeof simulationApproveInquiryTrial>;
+			try {
+				result = simulationApproveInquiryTrial(
+					locals.user!.id,
+					locals.simulationAcademyId,
+					membership.role,
+					id,
+					days
+				);
+			} catch {
+				return fail(500, { error: '체험 승인을 저장하지 못했습니다.' });
+			}
+			if (result === 'forbidden') return fail(403, { error: '플랫폼 문의 처리 권한이 없습니다.' });
+			if (result === 'missing') return fail(404, { error: '문의를 찾을 수 없습니다.' });
+			if (result === 'invalid') return fail(400, { error: '잘못된 체험 승인 입력입니다.' });
+			if (result === 'conflict')
+				return fail(400, {
+					error: '연결 학원이 없는 신규·연락 완료 문의만 체험 승인할 수 있습니다.'
+				});
+			inquiriesRedirect();
+		}
 		const userId = locals.user?.id;
 		if (!userId) return fail(401, { error: '로그인이 필요합니다.' });
 

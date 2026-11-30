@@ -66,6 +66,28 @@ const fields = {
 const statuses = ['new', 'contacted', 'trial', 'approved', 'rejected'] as const;
 beforeAll(async () => {
 	process.env.SIMULATION_DB_PATH = path;
+	const legacy = new DatabaseSync(path);
+	legacy.exec(`CREATE TABLE academies (id TEXT PRIMARY KEY,name TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'active',trial_ends_at TEXT);
+	INSERT INTO academies(id,name,status) VALUES ('r2-legacy','Synthetic legacy','active');
+	CREATE TABLE IF NOT EXISTS local_academy_invites (
+			id TEXT PRIMARY KEY,
+			academy_id TEXT NOT NULL REFERENCES academies(id),
+			email TEXT,
+			phone TEXT,
+			role TEXT NOT NULL CHECK(role IN ('office','teacher','parent')),
+			linked_teacher_id TEXT,
+			created_by_user_id TEXT NOT NULL,
+			created_at TEXT NOT NULL,
+			expires_at TEXT NOT NULL,
+			status TEXT NOT NULL CHECK(status='local_only'),
+			UNIQUE(academy_id,email),
+			UNIQUE(academy_id,phone),
+			CHECK ((role='parent' AND phone IS NOT NULL AND email IS NULL) OR
+				(role IN ('office','teacher') AND email IS NOT NULL AND phone IS NULL)),
+			CHECK (role='teacher' OR linked_teacher_id IS NULL)
+		);
+	INSERT INTO local_academy_invites(id,academy_id,email,role,created_by_user_id,created_at,expires_at,status) VALUES ('r2-legacy-invite','r2-legacy','legacy@example.test','office','superadmin','2020-01-01T00:00:00.000Z','2020-01-15T00:00:00.000Z','local_only');`);
+	legacy.close();
 	ensureSimulationSeed();
 	db = new DatabaseSync(path);
 	db.exec(
@@ -360,7 +382,13 @@ describe('R47 persisted platform inquiry queue', () => {
 		const before = snapshot();
 		const actor = await context();
 		for (const [name, action] of Object.entries(actions)) {
-			if (name === 'markContacted' || name === 'reject' || name === 'approveActive') continue;
+			if (
+				name === 'markContacted' ||
+				name === 'reject' ||
+				name === 'approveActive' ||
+				name === 'approveTrial'
+			)
+				continue;
 			const request = {
 				formData: vi.fn(() => {
 					throw Error('body parsed');
@@ -617,7 +645,7 @@ describe('R48 status-only local contact marker', () => {
 		for (const search of [
 			'?/markContacted&extra=1',
 			'?/reject&extra=1',
-			'?/approveTrial',
+			'?/approveTrial&extra=1',
 			'?/approveActive&extra=1',
 			'?/markContacted=',
 			''
@@ -877,7 +905,7 @@ describe('R49 local inquiry rejection', () => {
 		for (const query of [
 			'?/reject&extra=1',
 			'?/reject=',
-			'?/approveTrial',
+			'?/approveTrial&extra=1',
 			'?/approveActive&extra=1',
 			''
 		]) {
@@ -1072,7 +1100,11 @@ describe('SQLite active approval', () => {
 			const valid = await hooked('superadmin', demo, 'POST', '?/approveActive');
 			expect((await valid.run()).status).toBe(200);
 			expect(valid.resolve).toHaveBeenCalledTimes(1);
-			for (const query of ['?/approveActive&extra=1', '?/approveActive=', '?/approveTrial']) {
+			for (const query of [
+				'?/approveActive&extra=1',
+				'?/approveActive=',
+				'?/approveTrial&extra=1'
+			]) {
 				const h = await hooked('superadmin', demo, 'POST', query);
 				await expect(h.run()).rejects.toMatchObject({ status: 405 });
 				expect(h.resolve).not.toHaveBeenCalled();
@@ -1138,6 +1170,316 @@ describe('SQLite active approval', () => {
 				noMongo();
 			} finally {
 				db.exec('DROP TRIGGER r1_approval_failure');
+			}
+		} finally {
+			cleanup();
+		}
+	});
+});
+
+describe('SQLite trial approval', () => {
+	const id = syntheticId(601);
+	const date = '2020-01-01T00:00:00.000Z';
+	const approve = actions.approveTrial!;
+	function submit(
+		locals: App.Locals,
+		body: URLSearchParams | FormData = new URLSearchParams({ inquiryId: id })
+	) {
+		return approve({
+			locals,
+			request: new Request(url, { method: 'POST', body }),
+			url
+		} as Parameters<typeof approve>[0]);
+	}
+	function fixture(status = 'new') {
+		db.prepare(
+			'INSERT INTO academy_inquiries(id,academy_name,contact_name,phone,email,region,status,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)'
+		).run(
+			id,
+			'Synthetic trial R2',
+			'Synthetic contact',
+			'01000000047',
+			'trial@example.test',
+			'Synthetic',
+			status,
+			date,
+			date
+		);
+	}
+	function cleanup() {
+		const linked = db
+			.prepare('SELECT academy_id FROM academy_inquiries WHERE id=?')
+			.get(id)?.academy_id;
+		db.prepare('DELETE FROM academy_inquiries WHERE id=?').run(id);
+		if (typeof linked === 'string' && linked.startsWith('academy-') && linked !== demo) {
+			db.prepare('DELETE FROM local_academy_invites WHERE academy_id=?').run(linked);
+			db.prepare('DELETE FROM memberships WHERE academy_id=?').run(linked);
+			db.prepare('DELETE FROM academies WHERE id=?').run(linked);
+		}
+	}
+	it('migrates previous local invitation schema without losing existing records or relaxing channel rules', () => {
+		expect(
+			db.prepare("SELECT * FROM local_academy_invites WHERE id='r2-legacy-invite'").get()
+		).toEqual({
+			id: 'r2-legacy-invite',
+			academy_id: 'r2-legacy',
+			email: 'legacy@example.test',
+			phone: null,
+			role: 'office',
+			linked_teacher_id: null,
+			created_by_user_id: 'superadmin',
+			created_at: date,
+			expires_at: '2020-01-15T00:00:00.000Z',
+			status: 'local_only'
+		});
+		const before = snapshot();
+		expect(() =>
+			db
+				.prepare(
+					"INSERT INTO local_academy_invites(id,academy_id,phone,role,created_by_user_id,created_at,expires_at,status) VALUES (?,? ,?,'academy_admin',?,?,?,'local_only')"
+				)
+				.run('r2-invalid', 'r2-legacy', '01000000047', 'superadmin', date, date)
+		).toThrow();
+		expect(snapshot()).toEqual(before);
+	});
+	it.each([
+		['new', undefined, 7],
+		['contacted', '3', 3]
+	] as const)(
+		'approves %s, creates only linked academy, creator membership and local principal metadata, then converts to active',
+		async (status, raw, days) => {
+			fixture(status);
+			try {
+				const actor = await context();
+				const before = snapshot();
+				expect(
+					(await read(actor, status))?.rows.find((row: { id: string }) => row.id === id)
+				).toMatchObject({ canApproveTrial: true });
+				const body = new URLSearchParams({ inquiryId: id });
+				if (raw !== undefined) body.set('trialDays', raw);
+				await expect(submit(actor, body)).rejects.toMatchObject({
+					status: 303,
+					location: '/platform/inquiries'
+				});
+				const after = snapshot(),
+					row = after.academy_inquiries.find((r) => r.id === id)!;
+				const academyId = String(row.academy_id);
+				expect(academyId).toMatch(/^academy-/);
+				const created = after.academies.find((r) => r.id === academyId)!;
+				const expectedEnd = new Date(String(row.processed_at));
+				expectedEnd.setDate(expectedEnd.getDate() + days);
+				expect(created).toEqual({
+					id: academyId,
+					name: 'Synthetic trial R2',
+					status: 'trial',
+					trial_ends_at: expectedEnd.toISOString()
+				});
+				expect(row).toEqual({
+					...before.academy_inquiries.find((r) => r.id === id),
+					status: 'trial',
+					academy_id: academyId,
+					trial_days: days,
+					processed_by_user_id: 'superadmin',
+					processed_at: row.updated_at,
+					updated_at: row.updated_at
+				});
+				expect(after.academies.filter((r) => r.id !== academyId)).toEqual(before.academies);
+				expect(after.memberships.filter((r) => r.academy_id === academyId)).toEqual([
+					{
+						user_id: 'superadmin',
+						academy_id: academyId,
+						role: 'super_admin',
+						linked_teacher_id: null
+					}
+				]);
+				expect(after.memberships.filter((r) => r.academy_id !== academyId)).toEqual(
+					before.memberships
+				);
+				const invites = after.local_academy_invites.filter((r) => r.academy_id === academyId);
+				expect(invites).toHaveLength(1);
+				expect(invites[0]).toMatchObject({
+					email: 'trial@example.test',
+					phone: null,
+					role: 'academy_admin',
+					linked_teacher_id: null,
+					created_by_user_id: 'superadmin',
+					created_at: row.processed_at,
+					status: 'local_only'
+				});
+				expect(
+					Date.parse(String(invites[0].expires_at)) - Date.parse(String(invites[0].created_at))
+				).toBeGreaterThan(13 * 86400000);
+				expect(
+					Date.parse(String(invites[0].expires_at)) - Date.parse(String(invites[0].created_at))
+				).toBeLessThan(15 * 86400000);
+				expect(after.local_academy_invites.filter((r) => r.academy_id !== academyId)).toEqual(
+					before.local_academy_invites
+				);
+				expect(after.academy_inquiries.filter((r) => r.id !== id)).toEqual(
+					before.academy_inquiries.filter((r) => r.id !== id)
+				);
+				for (const table of Object.keys(before))
+					if (
+						!['academies', 'memberships', 'local_academy_invites', 'academy_inquiries'].includes(
+							table
+						)
+					)
+						expect(after[table]).toEqual(before[table]);
+				expect(
+					(await read(actor, 'trial'))?.rows.find((r: { id: string }) => r.id === id)
+				).toMatchObject({
+					canApproveTrial: false,
+					canApproveActive: true,
+					inviteExpiresAt: invites[0].expires_at,
+					inviteAcceptUrl: null
+				});
+				expect(await submit(actor, body)).toMatchObject({ status: 400 });
+				expect(snapshot()).toEqual(after);
+				const active = actions.approveActive!;
+				await expect(
+					active({
+						locals: actor,
+						request: new Request(url, {
+							method: 'POST',
+							body: new URLSearchParams({ inquiryId: id })
+						}),
+						url
+					} as Parameters<typeof active>[0])
+				).rejects.toMatchObject({ status: 303 });
+				expect(
+					db.prepare('SELECT status,trial_ends_at FROM academies WHERE id=?').get(academyId)
+				).toEqual({ status: 'active', trial_ends_at: null });
+				expect(snapshot().local_academy_invites).toEqual(after.local_academy_invites);
+				noMongo();
+			} finally {
+				cleanup();
+			}
+		}
+	);
+	it('denies unauthorized and forged actors, revoked authority and wrong selected tenant', async () => {
+		fixture();
+		try {
+			const admin = await context();
+			const before = snapshot();
+			for (const who of [
+				'testuser',
+				'r47-office',
+				'teacher-demo',
+				'parent-kim',
+				'r47-orphan',
+				null
+			]) {
+				const actor = await context(who);
+				await expect(submit(actor)).rejects.toMatchObject({ status: who ? 403 : 401 });
+				if (who)
+					expect(
+						await submit({
+							...actor,
+							academyMembership: admin.academyMembership,
+							simulationAcademyId: demo
+						})
+					).toMatchObject({ status: 403 });
+				const h = await hooked(who, demo, 'POST', '?/approveTrial');
+				await expect(h.run()).rejects.toMatchObject({ status: 403 });
+				expect(h.resolve).not.toHaveBeenCalled();
+			}
+			expect(await submit(await context('superadmin', branch))).toMatchObject({ status: 403 });
+			db.exec(
+				"UPDATE memberships SET role='office' WHERE user_id='superadmin' AND academy_id='academy-demo'"
+			);
+			try {
+				expect(await submit(admin)).toMatchObject({ status: 403 });
+			} finally {
+				db.exec(
+					"UPDATE memberships SET role='super_admin' WHERE user_id='superadmin' AND academy_id='academy-demo'"
+				);
+			}
+			const h = await hooked('superadmin', demo, 'POST', '?/approveTrial');
+			expect((await h.run()).status).toBe(200);
+			expect(h.resolve).toHaveBeenCalledTimes(1);
+			for (const search of ['?/approveTrial&extra=1', '?/approveTrial=']) {
+				const bad = await hooked('superadmin', demo, 'POST', search);
+				await expect(bad.run()).rejects.toMatchObject({ status: 405 });
+				expect(bad.resolve).not.toHaveBeenCalled();
+			}
+			expect(snapshot()).toEqual(before);
+			noMongo();
+		} finally {
+			cleanup();
+		}
+	});
+	it('rejects malformed forms, invalid days, missing inquiry, terminal or already-linked states', async () => {
+		fixture();
+		try {
+			const actor = await context();
+			const before = snapshot();
+			for (const trialDays of [
+				'0',
+				'-1',
+				'1.5',
+				'2oops',
+				'1e2',
+				'NaN',
+				'Infinity',
+				'9007199254740992',
+				'999999999999'
+			])
+				expect(
+					await submit(actor, new URLSearchParams({ inquiryId: id, trialDays }))
+				).toMatchObject({ status: 400 });
+			for (const body of [
+				new URLSearchParams(),
+				new URLSearchParams({ inquiryId: 'bad' }),
+				new URLSearchParams([
+					['inquiryId', id],
+					['trialDays', '1'],
+					['trialDays', '2']
+				]),
+				new URLSearchParams({ inquiryId: id, academyId: branch }),
+				new URLSearchParams({ inquiryId: id, role: 'academy_admin' })
+			])
+				expect(await submit(actor, body)).toMatchObject({ status: 400 });
+			expect(
+				await submit(actor, new URLSearchParams({ inquiryId: syntheticId(602) }))
+			).toMatchObject({ status: 404 });
+			expect(snapshot()).toEqual(before);
+			for (const status of ['trial', 'approved', 'rejected']) {
+				db.prepare('UPDATE academy_inquiries SET status=? WHERE id=?').run(status, id);
+				const stable = snapshot();
+				expect(await submit(actor)).toMatchObject({ status: 400 });
+				expect(snapshot()).toEqual(stable);
+			}
+			db.prepare("UPDATE academy_inquiries SET status='new',academy_id=? WHERE id=?").run(
+				branch,
+				id
+			);
+			const stable = snapshot();
+			expect(await submit(actor)).toMatchObject({ status: 400 });
+			expect(snapshot()).toEqual(stable);
+			db.prepare('UPDATE academy_inquiries SET academy_id=NULL WHERE id=?').run(id);
+			noMongo();
+		} finally {
+			cleanup();
+		}
+	});
+	it.each([
+		['memberships', 'INSERT'],
+		['local_academy_invites', 'INSERT'],
+		['academy_inquiries', 'UPDATE']
+	])('rolls back all writes on %s failure', async (table, operation) => {
+		fixture();
+		try {
+			const actor = await context(),
+				before = snapshot();
+			db.exec(
+				`CREATE TRIGGER r2_failure AFTER ${operation} ON ${table} BEGIN SELECT RAISE(ABORT,'synthetic rollback'); END`
+			);
+			try {
+				expect(await submit(actor)).toMatchObject({ status: 500 });
+				expect(snapshot()).toEqual(before);
+				noMongo();
+			} finally {
+				db.exec('DROP TRIGGER r2_failure');
 			}
 		} finally {
 			cleanup();

@@ -526,3 +526,35 @@ describe('R43 local invitations only', () => {
 		}
 	});
 });
+
+it('does not replace expired principal invitation through regular member invite workflow', async () => {
+	const actor = await context();
+	const fields = {
+		role: 'office',
+		email: 'r2-principal@example.test',
+		inviteScope: await inviteScope(actor)
+	};
+	db.prepare(
+		"INSERT INTO local_academy_invites(id,academy_id,email,role,created_by_user_id,created_at,expires_at,status) VALUES (?,?,?,'academy_admin',?,?,?,'local_only')"
+	).run(
+		'r2-principal',
+		a,
+		fields.email,
+		'superadmin',
+		'2000-01-01T00:00:00.000Z',
+		'2000-01-15T00:00:00.000Z'
+	);
+	try {
+		const before = snapshot();
+		expect(await invite(actor, 'createInvite', fields)).toMatchObject({ status: 409 });
+		expect(await invite(actor, 'createInvite', { ...fields, role: 'academy_admin' })).toMatchObject(
+			{ status: 400 }
+		);
+		expect(snapshot()).toEqual(before);
+		expect((await read(actor))?.localInviteRows).not.toEqual(
+			expect.arrayContaining([expect.objectContaining({ id: 'r2-principal' })])
+		);
+	} finally {
+		db.prepare('DELETE FROM local_academy_invites WHERE id=?').run('r2-principal');
+	}
+});

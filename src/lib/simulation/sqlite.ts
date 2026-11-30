@@ -42,6 +42,43 @@ function dbPath(): string {
 	return process.env.SIMULATION_DB_PATH?.trim() || DEFAULT_DB_PATH;
 }
 
+const LOCAL_INVITE_SCHEMA = `CREATE TABLE IF NOT EXISTS local_academy_invites (
+			id TEXT PRIMARY KEY,
+			academy_id TEXT NOT NULL REFERENCES academies(id),
+			email TEXT,
+			phone TEXT,
+			role TEXT NOT NULL CHECK(role IN ('academy_admin','office','teacher','parent')),
+			linked_teacher_id TEXT,
+			created_by_user_id TEXT NOT NULL,
+			created_at TEXT NOT NULL,
+			expires_at TEXT NOT NULL,
+			status TEXT NOT NULL CHECK(status='local_only'),
+			UNIQUE(academy_id,email),
+			UNIQUE(academy_id,phone),
+			CHECK ((role='parent' AND phone IS NOT NULL AND email IS NULL) OR
+				(role IN ('academy_admin','office','teacher') AND email IS NOT NULL AND phone IS NULL)),
+			CHECK (role='teacher' OR linked_teacher_id IS NULL)
+		);`;
+
+function migrateLocalInviteRoles(db: DatabaseSync): void {
+	db.exec('BEGIN IMMEDIATE');
+	try {
+		const schema = db
+			.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='local_academy_invites'")
+			.get();
+		if (typeof schema?.sql !== 'string') throw new Error('Local invitation schema missing');
+		if (!schema.sql.includes("'academy_admin'")) {
+			db.exec('ALTER TABLE local_academy_invites RENAME TO local_academy_invites_legacy');
+			db.exec(LOCAL_INVITE_SCHEMA);
+			db.exec('INSERT INTO local_academy_invites SELECT * FROM local_academy_invites_legacy');
+			db.exec('DROP TABLE local_academy_invites_legacy');
+		}
+		db.exec('COMMIT');
+	} finally {
+		if (db.isTransaction) db.exec('ROLLBACK');
+	}
+}
+
 function getDatabase(): DatabaseSync {
 	if (database) return database;
 	const path = dbPath();
@@ -103,23 +140,7 @@ function getDatabase(): DatabaseSync {
 		CREATE INDEX IF NOT EXISTS academy_inquiries_status ON academy_inquiries(status);
 		CREATE INDEX IF NOT EXISTS academy_inquiries_created_at ON academy_inquiries(created_at DESC);
 		CREATE INDEX IF NOT EXISTS academy_inquiries_email ON academy_inquiries(email);
-		CREATE TABLE IF NOT EXISTS local_academy_invites (
-			id TEXT PRIMARY KEY,
-			academy_id TEXT NOT NULL REFERENCES academies(id),
-			email TEXT,
-			phone TEXT,
-			role TEXT NOT NULL CHECK(role IN ('office','teacher','parent')),
-			linked_teacher_id TEXT,
-			created_by_user_id TEXT NOT NULL,
-			created_at TEXT NOT NULL,
-			expires_at TEXT NOT NULL,
-			status TEXT NOT NULL CHECK(status='local_only'),
-			UNIQUE(academy_id,email),
-			UNIQUE(academy_id,phone),
-			CHECK ((role='parent' AND phone IS NOT NULL AND email IS NULL) OR
-				(role IN ('office','teacher') AND email IS NOT NULL AND phone IS NULL)),
-			CHECK (role='teacher' OR linked_teacher_id IS NULL)
-		);
+		${LOCAL_INVITE_SCHEMA}
 		CREATE TABLE IF NOT EXISTS students (
 			id TEXT PRIMARY KEY,
 			academy_id TEXT NOT NULL REFERENCES academies(id),
@@ -299,6 +320,13 @@ function getDatabase(): DatabaseSync {
 			.some((column) => column.name === 'close_reason')
 	)
 		database.exec('ALTER TABLE leads ADD COLUMN close_reason TEXT');
+	try {
+		migrateLocalInviteRoles(database);
+	} catch (err) {
+		database.close();
+		database = null;
+		throw err;
+	}
 	return database;
 }
 
@@ -1154,12 +1182,15 @@ export function simulationCreateLocalInvite(
 			const now = new Date();
 			const prior = db
 				.prepare(
-					'SELECT id,expires_at FROM local_academy_invites WHERE academy_id=? AND (email=? OR phone=?)'
+					'SELECT id,expires_at,role FROM local_academy_invites WHERE academy_id=? AND (email=? OR phone=?)'
 				)
-				.get(actor.academyId, email, phone) as { id: string; expires_at: string } | undefined;
+				.get(actor.academyId, email, phone) as
+				| { id: string; expires_at: string; role: string }
+				| undefined;
 			if (prior) {
 				const expiry = Date.parse(prior.expires_at);
-				if (!Number.isFinite(expiry) || expiry > now.getTime()) return 'conflict' as const;
+				if (prior.role === 'academy_admin' || !Number.isFinite(expiry) || expiry > now.getTime())
+					return 'conflict' as const;
 				db.prepare('DELETE FROM local_academy_invites WHERE academy_id=? AND id=?').run(
 					actor.academyId,
 					prior.id
@@ -3810,6 +3841,25 @@ export function simulationAcademiesData() {
 	};
 }
 
+function insertSimulationAcademy(
+	db: DatabaseSync,
+	userId: string,
+	name: string,
+	status: 'active' | 'trial',
+	trialEndsAt: string | null
+): string {
+	const id = 'academy-' + randomUUID();
+	const academy = db
+		.prepare('INSERT INTO academies (id,name,status,trial_ends_at) VALUES (?,?,?,?)')
+		.run(id, name, status, trialEndsAt);
+	if (academy.changes !== 1) throw new Error('Academy insert did not create one row');
+	const membership = db
+		.prepare('INSERT INTO memberships (user_id,academy_id,role,linked_teacher_id) VALUES (?,?,?,?)')
+		.run(userId, id, 'super_admin', null);
+	if (membership.changes !== 1) throw new Error('Membership insert did not create one row');
+	return id;
+}
+
 export function simulationCreateAcademy(
 	userId: string,
 	selected: string | null | undefined,
@@ -3824,17 +3874,7 @@ export function simulationCreateAcademy(
 	try {
 		const actor = selectedSimulationMembership(userId, selected);
 		if (!actor || actor.role !== 'super_admin') return 'forbidden';
-		const id = 'academy-' + randomUUID();
-		const academy = db
-			.prepare('INSERT INTO academies (id,name,status) VALUES (?,?,?)')
-			.run(id, name.trim(), 'active');
-		if (academy.changes !== 1) throw new Error('Academy insert did not create one row');
-		const membership = db
-			.prepare(
-				'INSERT INTO memberships (user_id,academy_id,role,linked_teacher_id) VALUES (?,?,?,?)'
-			)
-			.run(userId, id, 'super_admin', null);
-		if (membership.changes !== 1) throw new Error('Membership insert did not create one row');
+		insertSimulationAcademy(db, userId, name.trim(), 'active', null);
 		db.exec('COMMIT');
 		return 'ok';
 	} finally {
@@ -4024,6 +4064,68 @@ export function simulationRejectInquiry(
 	}
 }
 
+export function simulationApproveInquiryTrial(
+	userId: string,
+	selected: string | null | undefined,
+	expectedRole: SimulationRole,
+	inquiryId: string,
+	trialDays: number
+): 'ok' | 'forbidden' | 'invalid' | 'missing' | 'conflict' {
+	if (selected !== 'academy-demo' || expectedRole !== 'super_admin' || !userId) return 'forbidden';
+	if (!isLocalInquiryId(inquiryId) || !Number.isSafeInteger(trialDays) || trialDays < 1)
+		return 'invalid';
+	const now = new Date();
+	const trialEndsAt = new Date(now);
+	trialEndsAt.setDate(trialEndsAt.getDate() + trialDays);
+	if (!Number.isFinite(trialEndsAt.getTime())) return 'invalid';
+	const db = getDatabase();
+	db.exec('BEGIN IMMEDIATE');
+	try {
+		const actor = selectedSimulationMembership(userId, selected);
+		if (!actor || actor.role !== 'super_admin') return 'forbidden';
+		const inquiry = db
+			.prepare('SELECT status,academy_id,academy_name,email FROM academy_inquiries WHERE id=?')
+			.get(inquiryId) as
+			| { status: string; academy_id: string | null; academy_name: string; email: string }
+			| undefined;
+		if (!inquiry) return 'missing';
+		if (!['new', 'contacted'].includes(inquiry.status) || inquiry.academy_id !== null)
+			return 'conflict';
+		const channel = validateInviteChannelFields('academy_admin', inquiry.email, '');
+		if (!channel.ok || !inquiry.academy_name.trim()) return 'invalid';
+		const academyId = insertSimulationAcademy(
+			db,
+			userId,
+			inquiry.academy_name,
+			'trial',
+			trialEndsAt.toISOString()
+		);
+		const invite = db
+			.prepare(
+				"INSERT INTO local_academy_invites(id,academy_id,email,role,created_by_user_id,created_at,expires_at,status) VALUES (?,?,?,'academy_admin',?,?,?,'local_only')"
+			)
+			.run(
+				randomUUID(),
+				academyId,
+				channel.fields.email!,
+				userId,
+				now.toISOString(),
+				defaultInviteExpiresAt().toISOString()
+			);
+		if (invite.changes !== 1) throw new Error('Principal invite insert did not create one row');
+		const updated = db
+			.prepare(
+				"UPDATE academy_inquiries SET status='trial',academy_id=?,trial_days=?,processed_by_user_id=?,processed_at=?,updated_at=? WHERE id=? AND status IN ('new','contacted') AND academy_id IS NULL"
+			)
+			.run(academyId, trialDays, userId, now.toISOString(), now.toISOString(), inquiryId);
+		if (updated.changes !== 1) throw new Error('Trial approval did not update one inquiry');
+		db.exec('COMMIT');
+		return 'ok';
+	} finally {
+		if (db.isTransaction) db.exec('ROLLBACK');
+	}
+}
+
 export function simulationApproveInquiryActive(
 	userId: string,
 	selected: string | null | undefined,
@@ -4085,6 +4187,8 @@ type LocalInquiryRow = {
 	trialDays: number | null;
 	academyIdHex: string | null;
 	linkedAcademyStatus: string | null;
+	unlinked: number;
+	localInviteExpiresAt: string | null;
 	processedAt: string | null;
 	createdAt: string;
 };
@@ -4112,7 +4216,7 @@ export function simulationInquiriesData(
 		}
 		const rows = db
 			.prepare(
-				"SELECT i.id,i.academy_name AS academyName,i.contact_name AS contactName,i.phone,i.email,i.region,i.memo,i.status,i.trial_days AS trialDays,a.id AS academyIdHex,a.status AS linkedAcademyStatus,i.processed_at AS processedAt,i.created_at AS createdAt FROM academy_inquiries i LEFT JOIN academies a ON i.academy_id=a.id AND i.status IN ('trial','approved') AND a.status IN ('active','trial','inactive') WHERE i.status IN ('new','contacted','trial','approved','rejected') AND (? IS NULL OR i.status=?) AND julianday(i.created_at) IS NOT NULL ORDER BY julianday(i.created_at) DESC,i.id ASC LIMIT 200"
+				"SELECT i.id,i.academy_name AS academyName,i.contact_name AS contactName,i.phone,i.email,i.region,i.memo,i.status,i.trial_days AS trialDays,a.id AS academyIdHex,a.status AS linkedAcademyStatus,i.academy_id IS NULL AS unlinked,(SELECT inv.expires_at FROM local_academy_invites inv WHERE inv.academy_id=a.id AND inv.role='academy_admin' AND inv.email=i.email AND inv.status='local_only') AS localInviteExpiresAt,i.processed_at AS processedAt,i.created_at AS createdAt FROM academy_inquiries i LEFT JOIN academies a ON i.academy_id=a.id AND i.status IN ('trial','approved') AND a.status IN ('active','trial','inactive') WHERE i.status IN ('new','contacted','trial','approved','rejected') AND (? IS NULL OR i.status=?) AND julianday(i.created_at) IS NOT NULL ORDER BY julianday(i.created_at) DESC,i.id ASC LIMIT 200"
 			)
 			.all(statusFilter, statusFilter) as LocalInquiryRow[];
 		const result = {
@@ -4124,12 +4228,16 @@ export function simulationInquiriesData(
 			inviteAcceptOrigin: null,
 			notice: null as string | null,
 			noticeMessage: null as string | null,
-			rows: rows.flatMap(({ linkedAcademyStatus, ...row }) => {
+			rows: rows.flatMap(({ linkedAcademyStatus, unlinked, localInviteExpiresAt, ...row }) => {
 				const createdAt = validInquiryDate(row.createdAt);
 				if (!createdAt) return [];
 				return [
 					{
 						...row,
+						canApproveTrial:
+							(row.status === 'new' || row.status === 'contacted') &&
+							unlinked === 1 &&
+							isLocalInquiryId(row.id),
 						canApproveActive:
 							row.status === 'trial' && linkedAcademyStatus === 'trial' && isLocalInquiryId(row.id),
 						canMarkContacted: row.status === 'new' && isLocalInquiryId(row.id),
@@ -4142,7 +4250,7 @@ export function simulationInquiriesData(
 								? row.trialDays
 								: null,
 						inviteToken: null,
-						inviteExpiresAt: null,
+						inviteExpiresAt: validInquiryDate(localInviteExpiresAt),
 						inviteAcceptUrl: null
 					}
 				];
