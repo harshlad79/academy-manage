@@ -472,11 +472,12 @@ describe('SQLite invoice creation and unpaid deletion', () => {
 			student_id: 'legacy-student',
 			amount_krw: 1234,
 			status: 'open',
-			due_date: null
+			due_date: null,
+			description: '수강료'
 		});
 		expect(
 			(await read('testuser'))?.rows.find((r: { id: string }) => r.id === 'invoice-1')
-		).toMatchObject({ dueDate: null });
+		).toMatchObject({ dueDate: null, description: '수강료' });
 	});
 	it('persists valid date for existing authorized roles and only the selected tenant', async () => {
 		for (const [actor, academy, enrollment, student] of [
@@ -487,7 +488,14 @@ describe('SQLite invoice creation and unpaid deletion', () => {
 		]) {
 			const before = snapshot();
 			const who = selected(actor, academy);
-			expect(await create(who, { ...invoiceFields, enrollmentId: enrollment })).toMatchObject({
+			const description = '교재비 ' + actor;
+			expect(
+				await create(who, {
+					...invoiceFields,
+					enrollmentId: enrollment,
+					description: '  ' + description + '  '
+				})
+			).toMatchObject({
 				success: true
 			});
 			const after = snapshot();
@@ -502,13 +510,15 @@ describe('SQLite invoice creation and unpaid deletion', () => {
 					student_id: student,
 					amount_krw: 43210,
 					status: 'open',
-					due_date: '2028-02-29'
+					due_date: '2028-02-29',
+					description
 				}
 			]);
 			const id = String(added[0].id);
 			expect({ ...after, invoices: after.invoices.filter((row) => row.id !== id) }).toEqual(before);
 			expect((await read(actor))?.rows.find((r: { id: string }) => r.id === id)).toMatchObject({
 				dueDate: '2028-02-29',
+				description,
 				amountKrw: 43210,
 				receivedKrw: 0,
 				remainingKrw: 43210
@@ -516,7 +526,12 @@ describe('SQLite invoice creation and unpaid deletion', () => {
 			if (actor !== 'superadmin')
 				expect(
 					(await read(actor))?.matchingLines.find((r: { id: string }) => r.id === id)
-				).toMatchObject({ dueDate: '2028-02-29' });
+				).toMatchObject({ dueDate: '2028-02-29', description });
+			expect(
+				(await read(actor === 'foreign-admin' ? 'testuser' : 'foreign-admin'))?.rows.some(
+					(r: { id: string }) => r.id === id
+				)
+			).toBe(false);
 			expect(await remove(who, { id })).toMatchObject({ success: true });
 			expect(snapshot()).toEqual(before);
 		}
@@ -551,7 +566,9 @@ describe('SQLite invoice creation and unpaid deletion', () => {
 	});
 	it('revalidates role and academy on date-bearing creation', async () => {
 		const before = snapshot();
-		expect(await create(selected(null), invoiceFields)).toMatchObject({ status: 401 });
+		expect(
+			await create(selected(null), { ...invoiceFields, description: '권한 검증 설명' })
+		).toMatchObject({ status: 401 });
 		for (const actor of [
 			selected('teacher-demo'),
 			selected('parent-kim'),
@@ -566,14 +583,18 @@ describe('SQLite invoice creation and unpaid deletion', () => {
 				academyMembership: { role: 'super_admin' as const, linkedTeacherId: null }
 			}
 		]) {
-			expect(await create(actor, invoiceFields)).toMatchObject({ status: 403 });
+			expect(
+				await create(actor, { ...invoiceFields, description: '권한 검증 설명' })
+			).toMatchObject({ status: 403 });
 		}
 		const stale = selected('office-test');
 		db.exec(
 			"UPDATE memberships SET role='teacher' WHERE user_id='office-test' AND academy_id='academy-demo'"
 		);
 		try {
-			expect(await create(stale, invoiceFields)).toMatchObject({ status: 403 });
+			expect(
+				await create(stale, { ...invoiceFields, description: '권한 검증 설명' })
+			).toMatchObject({ status: 403 });
 		} finally {
 			db.exec(
 				"UPDATE memberships SET role='office' WHERE user_id='office-test' AND academy_id='academy-demo'"
@@ -587,10 +608,86 @@ describe('SQLite invoice creation and unpaid deletion', () => {
 			"CREATE TRIGGER r5_fail_insert AFTER INSERT ON invoices WHEN NEW.due_date='2028-02-29' BEGIN SELECT RAISE(ABORT,'fixture rollback'); END"
 		);
 		try {
-			expect(await create(selected('testuser'), invoiceFields)).toMatchObject({ status: 500 });
+			expect(
+				await create(selected('testuser'), { ...invoiceFields, description: '롤백 대상 설명' })
+			).toMatchObject({ status: 500 });
 			expect(snapshot()).toEqual(before);
 		} finally {
 			db.exec('DROP TRIGGER r5_fail_insert');
 		}
+	});
+
+	it('applies the existing description default and 500-character limit', async () => {
+		const who = selected('testuser');
+		const before = snapshot();
+		for (const [raw, expected] of [
+			[undefined, '수강료'],
+			['', '수강료'],
+			['  \t ', '수강료'],
+			['가'.repeat(500), '가'.repeat(500)]
+		] as const) {
+			const fields = new URLSearchParams(invoiceFields);
+			if (raw === undefined) fields.delete('description');
+			else fields.set('description', raw);
+			expect(await create(who, fields)).toMatchObject({ success: true });
+			const after = snapshot();
+			const added = after.invoices.filter(
+				(row) => !before.invoices.some((old) => old.id === row.id)
+			);
+			expect(added).toHaveLength(1);
+			expect(added[0]).toMatchObject({
+				description: expected,
+				due_date: '2028-02-29',
+				amount_krw: 43210
+			});
+			expect(await remove(who, { id: String(added[0].id) })).toMatchObject({ success: true });
+			expect(snapshot()).toEqual(before);
+		}
+		const duplicate = new URLSearchParams(invoiceFields);
+		duplicate.append('description', 'duplicate');
+		for (const fields of [
+			new URLSearchParams({ ...invoiceFields, description: '가'.repeat(501) }),
+			duplicate
+		]) {
+			expect(await create(who, fields)).toMatchObject({ status: 400 });
+			expect(snapshot()).toEqual(before);
+		}
+	});
+	it('preserves the saved description in payment history and partial receipts without altering amounts', async () => {
+		const who = selected('testuser');
+		const before = snapshot();
+		const description = '12월 교재비';
+		expect(await create(who, { ...invoiceFields, description })).toMatchObject({ success: true });
+		const added = snapshot().invoices.filter(
+			(row) => !before.invoices.some((old) => old.id === row.id)
+		);
+		expect(added).toHaveLength(1);
+		const id = String(added[0].id);
+		try {
+			expect(await pay('testuser', id, '1234', 'r6-description-key')).toMatchObject({
+				success: true
+			});
+			const data = await read('testuser');
+			expect(data?.rows.find((r: { id: string }) => r.id === id)).toMatchObject({
+				description,
+				dueDate: '2028-02-29',
+				amountKrw: 43210,
+				receivedKrw: 1234,
+				remainingKrw: 41976
+			});
+			expect(data?.recentPayments).toEqual(
+				expect.arrayContaining([expect.objectContaining({ description, amountKrw: 1234 })])
+			);
+			expect(
+				(await read('foreign-admin'))?.recentPayments.some(
+					(r: { description: string }) => r.description === description
+				)
+			).toBe(false);
+			expect(await remove(who, { id })).toMatchObject({ status: 400 });
+		} finally {
+			db.prepare('DELETE FROM payments WHERE invoice_id=?').run(id);
+			db.prepare('DELETE FROM invoices WHERE id=?').run(id);
+		}
+		expect(snapshot()).toEqual(before);
 	});
 });

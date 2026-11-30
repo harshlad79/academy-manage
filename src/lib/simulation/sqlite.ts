@@ -193,7 +193,8 @@ function getDatabase(): DatabaseSync {
 			student_id TEXT NOT NULL,
 			amount_krw INTEGER NOT NULL,
 			status TEXT NOT NULL,
-			due_date TEXT
+			due_date TEXT,
+			description TEXT NOT NULL DEFAULT '수강료'
 		);
 		CREATE TABLE IF NOT EXISTS announcements (
 			id TEXT PRIMARY KEY,
@@ -307,6 +308,14 @@ function getDatabase(): DatabaseSync {
 			.some((column) => column.name === 'due_date')
 	)
 		database.exec('ALTER TABLE invoices ADD COLUMN due_date TEXT');
+	// Keep the same default description shown by previous SQLite versions.
+	if (
+		!database
+			.prepare('PRAGMA table_info(invoices)')
+			.all()
+			.some((column) => column.name === 'description')
+	)
+		database.exec("ALTER TABLE invoices ADD COLUMN description TEXT NOT NULL DEFAULT '수강료'");
 	// Additive migration only: existing conversion timestamps are never fabricated.
 	if (
 		!database
@@ -2413,7 +2422,7 @@ export function simulationPaymentsData(statusFilter = '', academyId = 'academy-d
 		.all(academyId) as Array<{ id: string; label: string }>;
 	const rows = db
 		.prepare(
-			`SELECT i.id, i.amount_krw AS amountKrw, i.status, (${deletableInvoice}) AS canDelete, i.student_id AS studentId, s.name AS studentName, c.name AS courseName, '수강료' AS description, i.due_date AS dueDate, CASE WHEN i.status = 'paid' THEN totals.lastPaidAt ELSE NULL END AS paidAt, COALESCE(totals.received,0) AS receivedKrw, CASE WHEN i.status = 'paid' THEN 0 ELSE MAX(0,i.amount_krw - COALESCE(totals.received,0)) END AS remainingKrw FROM invoices i JOIN students s ON s.id = i.student_id AND s.academy_id = i.academy_id LEFT JOIN enrollments e ON e.id = i.enrollment_id AND e.academy_id = i.academy_id LEFT JOIN courses c ON c.id = e.course_id AND c.academy_id = i.academy_id LEFT JOIN (SELECT academy_id, invoice_id, SUM(amount_krw) AS received, MAX(paid_at) AS lastPaidAt FROM payments GROUP BY academy_id,invoice_id) totals ON totals.academy_id = i.academy_id AND totals.invoice_id = i.id WHERE i.academy_id = ? AND (? = '' OR i.status = ?) ORDER BY i.id DESC`
+			`SELECT i.id, i.amount_krw AS amountKrw, i.status, (${deletableInvoice}) AS canDelete, i.student_id AS studentId, s.name AS studentName, c.name AS courseName, i.description, i.due_date AS dueDate, CASE WHEN i.status = 'paid' THEN totals.lastPaidAt ELSE NULL END AS paidAt, COALESCE(totals.received,0) AS receivedKrw, CASE WHEN i.status = 'paid' THEN 0 ELSE MAX(0,i.amount_krw - COALESCE(totals.received,0)) END AS remainingKrw FROM invoices i JOIN students s ON s.id = i.student_id AND s.academy_id = i.academy_id LEFT JOIN enrollments e ON e.id = i.enrollment_id AND e.academy_id = i.academy_id LEFT JOIN courses c ON c.id = e.course_id AND c.academy_id = i.academy_id LEFT JOIN (SELECT academy_id, invoice_id, SUM(amount_krw) AS received, MAX(paid_at) AS lastPaidAt FROM payments GROUP BY academy_id,invoice_id) totals ON totals.academy_id = i.academy_id AND totals.invoice_id = i.id WHERE i.academy_id = ? AND (? = '' OR i.status = ?) ORDER BY i.id DESC`
 		)
 		.all(academyId, statusFilter, statusFilter) as Array<{
 		id: string;
@@ -2447,7 +2456,7 @@ export function simulationPaymentsData(statusFilter = '', academyId = 'academy-d
 		.prepare(
 			`SELECT p.id, p.amount_krw AS amountKrw, p.method, p.paid_at AS paidAt,
 				p.recorded_by_user_id AS recordedByUserId, s.name AS studentName, c.name AS courseName,
-				'수강료' AS description, d.external_ref AS externalRef, d.deposited_at AS provenanceDate
+				i.description, d.external_ref AS externalRef, d.deposited_at AS provenanceDate
 			FROM payments p
 			JOIN invoices i ON i.id=p.invoice_id AND i.academy_id=p.academy_id
 			JOIN students s ON s.id=i.student_id AND s.academy_id=i.academy_id
@@ -2674,7 +2683,7 @@ function readSimulationDepositPreview(
 			.prepare(
 				`
    SELECT i.id, e.id AS enrollmentId, s.name AS studentName, c.name AS courseName,
-          i.amount_krw AS amountKrw, '수강료' AS description, COALESCE(i.due_date,'') AS dueDate, i.status, NULL AS paidAt
+          i.amount_krw AS amountKrw, i.description, COALESCE(i.due_date,'') AS dueDate, i.status, NULL AS paidAt
    FROM invoices i
    JOIN enrollments e ON e.id=i.enrollment_id AND e.academy_id=i.academy_id AND e.student_id=i.student_id
    JOIN students s ON s.id=i.student_id AND s.academy_id=i.academy_id
@@ -3101,7 +3110,8 @@ export function simulationCreateInvoice(
 	expectedRole: string,
 	enrollmentId: string,
 	amountKrw: number,
-	dueDate: string
+	dueDate: string,
+	description: string
 ): 'ok' | 'forbidden' | 'invalid' | 'missing' {
 	if (!userId || !selected) return 'forbidden';
 	if (
@@ -3109,7 +3119,10 @@ export function simulationCreateInvoice(
 		!Number.isSafeInteger(amountKrw) ||
 		amountKrw < 1 ||
 		amountKrw > 1_000_000_000 ||
-		!isYmdSeoulCalendarDate(dueDate)
+		!isYmdSeoulCalendarDate(dueDate) ||
+		!description ||
+		description.length > 500 ||
+		description !== description.trim()
 	)
 		return 'invalid';
 	ensureSimulationSeed();
@@ -3129,7 +3142,7 @@ export function simulationCreateInvoice(
 		if (!enrollment) return 'missing';
 		const result = db
 			.prepare(
-				"INSERT INTO invoices (id,academy_id,enrollment_id,student_id,amount_krw,status,due_date) VALUES (?,?,?,?,?,'open',?)"
+				"INSERT INTO invoices (id,academy_id,enrollment_id,student_id,amount_krw,status,due_date,description) VALUES (?,?,?,?,?,'open',?,?)"
 			)
 			.run(
 				`invoice-${randomUUID()}`,
@@ -3137,7 +3150,8 @@ export function simulationCreateInvoice(
 				enrollment.id,
 				enrollment.studentId,
 				amountKrw,
-				dueDate
+				dueDate,
+				description
 			);
 		if (result.changes !== 1) throw new Error('Invoice insert did not create one row');
 		db.exec('COMMIT');
@@ -3524,12 +3538,12 @@ const portalPaymentScope = `WITH linked AS (
 			FROM enrollments e JOIN linked s ON s.id=e.student_id AND s.academy_id=e.academy_id
 			JOIN courses c ON c.id=e.course_id AND c.academy_id=e.academy_id
 		), scoped_invoices AS (
-			SELECT i.id,i.academy_id,i.amount_krw,i.status,i.due_date,e.studentName,e.courseName
+			SELECT i.id,i.academy_id,i.amount_krw,i.status,i.due_date,i.description,e.studentName,e.courseName
 			FROM invoices i JOIN scoped_enrollments e ON e.id=i.enrollment_id
 			AND e.academy_id=i.academy_id AND e.student_id=i.student_id
 			WHERE i.status IN ('open','paid')
 		), scoped_payments AS (
-			SELECT p.id,p.invoice_id,p.academy_id,p.amount_krw,p.paid_at,p.method,i.studentName,i.courseName
+			SELECT p.id,p.invoice_id,p.academy_id,p.amount_krw,p.paid_at,p.method,i.studentName,i.courseName,i.description
 			FROM payments p JOIN scoped_invoices i ON i.id=p.invoice_id AND i.academy_id=p.academy_id
 			WHERE p.amount_krw>0 AND p.method IN ('manual','bank_import')
 		) `;
@@ -3578,7 +3592,7 @@ export function simulationPortalReceipt(userId: string, academyId: string, payme
 		const row = db
 			.prepare(
 				portalPaymentScope +
-					`SELECT id,studentName,courseName,'수강료' AS description,amount_krw AS amountKrw,paid_at AS paidAt,method
+					`SELECT id,studentName,courseName,description,amount_krw AS amountKrw,paid_at AS paidAt,method
    FROM scoped_payments WHERE id=? AND ${validReceiptPaymentSql}`
 			)
 			.get(academyId, userId, paymentId) as ScopedReceiptRow | undefined;
@@ -3639,7 +3653,7 @@ export function simulationPortalData(userId: string, academyId: string) {
 			? (db
 					.prepare(
 						scope +
-							`SELECT i.id,i.studentName,i.courseName,'수강료' AS description,
+							`SELECT i.id,i.studentName,i.courseName,i.description,
 			MAX(0,i.amount_krw-COALESCE((SELECT SUM(p.amount_krw) FROM scoped_payments p WHERE p.invoice_id=i.id AND p.academy_id=i.academy_id),0)) AS amountKrw,
 			i.due_date AS dueDate FROM scoped_invoices i WHERE i.status='open' ORDER BY i.id`
 					)
@@ -3668,7 +3682,7 @@ export function simulationPortalData(userId: string, academyId: string) {
 			? (db
 					.prepare(
 						scope +
-							`SELECT id,studentName,courseName,'수강료' AS description,
+							`SELECT id,studentName,courseName,description,
 			amount_krw AS amountKrw,paid_at AS paidAt,method,NULL AS note,NULL AS externalRef
 			FROM scoped_payments WHERE ${validReceiptPaymentSql} ORDER BY paid_at DESC,id LIMIT ?`
 					)

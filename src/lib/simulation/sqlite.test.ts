@@ -52,7 +52,8 @@ test('invoice revenue belongs only to the purchased course', () => {
 			'academy_admin',
 			enrollment.id,
 			12345,
-			'2026-09-30'
+			'2026-09-30',
+			'수강료'
 		)
 	).toBe('ok');
 	const invoice = sim.simulationPaymentsData().rows.find((i) => i.amountKrw === 12345)!;

@@ -463,6 +463,7 @@ export const actions: Actions = {
 		const data = await request.formData();
 		const enrollmentId = String(data.get('enrollmentId') ?? '');
 		const amount = parseAmount(String(data.get('amountKrw') ?? ''));
+		const description = String(data.get('description') ?? '').trim() || '수강료';
 		if (isSqliteSimulationMode()) {
 			if (
 				[...data.entries()].some(
@@ -474,6 +475,8 @@ export const actions: Actions = {
 			)
 				return fail(400, { error: '청구 입력이 올바르지 않습니다.' });
 			if ('error' in amount) return fail(400, { error: amount.error });
+			if (description.length > MAX_DESC)
+				return fail(400, { error: `설명은 ${MAX_DESC}자 이하로 입력하세요.` });
 			const dueDate = String(data.get('dueDate') ?? '').trim();
 			if (!isYmdSeoulCalendarDate(dueDate))
 				return fail(400, { error: '납부기한 날짜가 올바르지 않습니다.' });
@@ -484,7 +487,8 @@ export const actions: Actions = {
 					rg.membership.role,
 					enrollmentId,
 					amount.value,
-					dueDate
+					dueDate,
+					description
 				);
 				if (result === 'forbidden') return fail(403, { error: '수납 권한이 없습니다.' });
 				if (result === 'invalid') return fail(400, { error: '청구 입력이 올바르지 않습니다.' });
@@ -504,8 +508,6 @@ export const actions: Actions = {
 		const ens = await Enrollment.exists({ _id: enrollmentId, academyId });
 		if (!ens) return fail(400, { error: '선택한 수강이 이 학원에 없습니다.' });
 		if ('error' in amount) return fail(400, { error: amount.error });
-		let description = String(data.get('description') ?? '').trim();
-		if (!description) description = '수강료';
 		if (description.length > MAX_DESC)
 			return fail(400, { error: `설명은 ${MAX_DESC}자 이하로 입력하세요.` });
 		const dueDate = String(data.get('dueDate') ?? '').trim();

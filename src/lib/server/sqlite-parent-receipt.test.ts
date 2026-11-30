@@ -200,6 +200,51 @@ describe('SQLite parent recorded-payment receipt view', () => {
 		});
 		expect(snapshot()).toEqual(before);
 	});
+	it('projects saved descriptions only through the existing linked invoice and receipt scope', async () => {
+		db.exec(`UPDATE invoices SET description='12월 교재비 <기록>' WHERE id='ia1';
+			UPDATE invoices SET description='완납 교재비' WHERE id='ia2';
+			UPDATE invoices SET description='UNLINKED_DESCRIPTION' WHERE id='ia3';
+			UPDATE invoices SET description='FOREIGN_DESCRIPTION' WHERE id='ib1';
+			UPDATE invoices SET description='CORRUPT_DESCRIPTION' WHERE id LIKE 'bad-%';`);
+		try {
+			const before = snapshot();
+			const a = await context();
+			const portal = await read(a);
+			expect(portal).toMatchObject({
+				openInvoiceLines: [{ id: 'ia1', description: '12월 교재비 <기록>', amountKrw: 6000 }],
+				paymentHistory: expect.arrayContaining([
+					expect.objectContaining({
+						id: 'pa1',
+						description: '12월 교재비 <기록>',
+						amountKrw: 2500
+					}),
+					expect.objectContaining({
+						id: 'pa1-second',
+						description: '12월 교재비 <기록>',
+						amountKrw: 1500
+					}),
+					expect.objectContaining({ id: 'pa2', description: '완납 교재비', amountKrw: 20000 })
+				])
+			});
+			expect(JSON.stringify(portal)).not.toMatch(
+				/UNLINKED_DESCRIPTION|FOREIGN_DESCRIPTION|CORRUPT_DESCRIPTION/
+			);
+			const { data } = await receipt(a, 'pa1');
+			expect(data).toMatchObject({
+				receipt: { description: '12월 교재비 <기록>', amountKrw: 2500 }
+			});
+			const html = render(ReceiptPage, { props: { data: data as never } }).body;
+			expect(html).toContain('12월 교재비 &lt;기록');
+			expect(html).not.toContain('<기록>');
+			expect((await receipt(await context('portal-b'), 'pb1')).data).toMatchObject({
+				receipt: { description: 'FOREIGN_DESCRIPTION' }
+			});
+			await expect(receipt(a, 'pb1')).rejects.toMatchObject({ status: 404 });
+			expect(snapshot()).toEqual(before);
+		} finally {
+			db.exec("UPDATE invoices SET description='수강료'");
+		}
+	});
 	it('revalidates flags, membership and links, rejects corrupt payment values on direct request', async () => {
 		const a = await context();
 		db.exec(
