@@ -25,6 +25,7 @@ import {
 	simulationInquiriesData,
 	simulationMarkInquiryContacted,
 	simulationRejectInquiry,
+	simulationApproveInquiryActive,
 	isLocalInquiryId
 } from '$lib/simulation/sqlite';
 import { validDirectoryFields } from '$lib/server/sqlite-student-scope';
@@ -157,6 +158,7 @@ export const load: PageServerLoad = async ({ locals, url }) => {
 				region: d.region,
 				memo: d.memo ?? null,
 				status: d.status as AcademyInquiryStatus,
+				canApproveActive: d.status === 'trial',
 				canMarkContacted: d.status === 'new',
 				canReject: d.status === 'new' || d.status === 'contacted',
 				trialDays: d.trialDays ?? null,
@@ -261,9 +263,39 @@ export const actions: Actions = {
 	},
 
 	approveActive: async ({ request, locals }) => {
-		ensurePlatformSuperAdmin(locals);
-		if (isSqliteSimulationMode())
-			return fail(403, { error: 'SQLite 학원 등록 문의는 조회만 지원합니다.' });
+		const membership = ensurePlatformSuperAdmin(locals);
+		if (isSqliteSimulationMode()) {
+			if (locals.simulationAcademyId !== 'academy-demo')
+				return fail(403, { error: '플랫폼 문의 처리 권한이 없습니다.' });
+			let fd: FormData;
+			try {
+				fd = await request.formData();
+			} catch {
+				return fail(400, { error: '잘못된 문의 입력입니다.' });
+			}
+			const id = fd.get('inquiryId');
+			if (!validDirectoryFields(fd, ['inquiryId']) || !isLocalInquiryId(id))
+				return fail(400, { error: '잘못된 문의 ID입니다.' });
+			let result: ReturnType<typeof simulationApproveInquiryActive>;
+			try {
+				result = simulationApproveInquiryActive(
+					locals.user!.id,
+					locals.simulationAcademyId,
+					membership.role,
+					id
+				);
+			} catch {
+				return fail(500, { error: '정식 승인을 저장하지 못했습니다.' });
+			}
+			if (result === 'forbidden') return fail(403, { error: '플랫폼 문의 처리 권한이 없습니다.' });
+			if (result === 'missing') return fail(404, { error: '문의를 찾을 수 없습니다.' });
+			if (result === 'academy_missing')
+				return fail(404, { error: '연결된 학원을 찾을 수 없습니다.' });
+			if (result === 'invalid') return fail(400, { error: '잘못된 문의 ID입니다.' });
+			if (result === 'conflict')
+				return fail(400, { error: '체험 승인된 문의와 체험 학원만 정식 승인할 수 있습니다.' });
+			inquiriesRedirect();
+		}
 		const userId = locals.user?.id;
 		if (!userId) return fail(401, { error: '로그인이 필요합니다.' });
 

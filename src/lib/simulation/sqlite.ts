@@ -4024,6 +4024,55 @@ export function simulationRejectInquiry(
 	}
 }
 
+export function simulationApproveInquiryActive(
+	userId: string,
+	selected: string | null | undefined,
+	expectedRole: SimulationRole,
+	inquiryId: string
+): 'ok' | 'forbidden' | 'invalid' | 'missing' | 'conflict' | 'academy_missing' {
+	if (selected !== 'academy-demo' || expectedRole !== 'super_admin' || !userId) return 'forbidden';
+	if (!isLocalInquiryId(inquiryId)) return 'invalid';
+	const db = getDatabase();
+	db.exec('BEGIN IMMEDIATE');
+	try {
+		const actor = selectedSimulationMembership(userId, selected);
+		if (!actor || actor.role !== 'super_admin') {
+			db.exec('ROLLBACK');
+			return 'forbidden';
+		}
+		const inquiry = db
+			.prepare('SELECT status,academy_id FROM academy_inquiries WHERE id=?')
+			.get(inquiryId) as { status: string; academy_id: string | null } | undefined;
+		if (!inquiry || inquiry.status !== 'trial' || !inquiry.academy_id) {
+			db.exec('ROLLBACK');
+			return inquiry ? 'conflict' : 'missing';
+		}
+		const academy = db.prepare('SELECT status FROM academies WHERE id=?').get(inquiry.academy_id);
+		if (!academy || academy.status !== 'trial') {
+			db.exec('ROLLBACK');
+			return academy ? 'conflict' : 'academy_missing';
+		}
+		const now = new Date().toISOString();
+		const updatedAcademy = db
+			.prepare(
+				"UPDATE academies SET status='active',trial_ends_at=NULL WHERE id=? AND status='trial'"
+			)
+			.run(inquiry.academy_id);
+		const updatedInquiry = db
+			.prepare(
+				"UPDATE academy_inquiries SET status='approved',processed_by_user_id=?,processed_at=?,updated_at=? WHERE id=? AND status='trial' AND academy_id=?"
+			)
+			.run(userId, now, now, inquiryId, inquiry.academy_id);
+		if (updatedAcademy.changes !== 1 || updatedInquiry.changes !== 1)
+			throw new Error('Active approval did not update both rows');
+		db.exec('COMMIT');
+		return 'ok';
+	} catch (err) {
+		db.exec('ROLLBACK');
+		throw err;
+	}
+}
+
 type LocalInquiryRow = {
 	id: string;
 	academyName: string;
@@ -4035,6 +4084,7 @@ type LocalInquiryRow = {
 	status: AcademyInquiryStatus;
 	trialDays: number | null;
 	academyIdHex: string | null;
+	linkedAcademyStatus: string | null;
 	processedAt: string | null;
 	createdAt: string;
 };
@@ -4062,7 +4112,7 @@ export function simulationInquiriesData(
 		}
 		const rows = db
 			.prepare(
-				"SELECT i.id,i.academy_name AS academyName,i.contact_name AS contactName,i.phone,i.email,i.region,i.memo,i.status,i.trial_days AS trialDays,a.id AS academyIdHex,i.processed_at AS processedAt,i.created_at AS createdAt FROM academy_inquiries i LEFT JOIN academies a ON i.academy_id=a.id AND i.status IN ('trial','approved') AND a.status IN ('active','trial','inactive') WHERE i.status IN ('new','contacted','trial','approved','rejected') AND (? IS NULL OR i.status=?) AND julianday(i.created_at) IS NOT NULL ORDER BY julianday(i.created_at) DESC,i.id ASC LIMIT 200"
+				"SELECT i.id,i.academy_name AS academyName,i.contact_name AS contactName,i.phone,i.email,i.region,i.memo,i.status,i.trial_days AS trialDays,a.id AS academyIdHex,a.status AS linkedAcademyStatus,i.processed_at AS processedAt,i.created_at AS createdAt FROM academy_inquiries i LEFT JOIN academies a ON i.academy_id=a.id AND i.status IN ('trial','approved') AND a.status IN ('active','trial','inactive') WHERE i.status IN ('new','contacted','trial','approved','rejected') AND (? IS NULL OR i.status=?) AND julianday(i.created_at) IS NOT NULL ORDER BY julianday(i.created_at) DESC,i.id ASC LIMIT 200"
 			)
 			.all(statusFilter, statusFilter) as LocalInquiryRow[];
 		const result = {
@@ -4074,12 +4124,14 @@ export function simulationInquiriesData(
 			inviteAcceptOrigin: null,
 			notice: null as string | null,
 			noticeMessage: null as string | null,
-			rows: rows.flatMap((row) => {
+			rows: rows.flatMap(({ linkedAcademyStatus, ...row }) => {
 				const createdAt = validInquiryDate(row.createdAt);
 				if (!createdAt) return [];
 				return [
 					{
 						...row,
+						canApproveActive:
+							row.status === 'trial' && linkedAcademyStatus === 'trial' && isLocalInquiryId(row.id),
 						canMarkContacted: row.status === 'new' && isLocalInquiryId(row.id),
 						canReject:
 							(row.status === 'new' || row.status === 'contacted') && isLocalInquiryId(row.id),

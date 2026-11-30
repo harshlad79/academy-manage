@@ -360,7 +360,7 @@ describe('R47 persisted platform inquiry queue', () => {
 		const before = snapshot();
 		const actor = await context();
 		for (const [name, action] of Object.entries(actions)) {
-			if (name === 'markContacted' || name === 'reject') continue;
+			if (name === 'markContacted' || name === 'reject' || name === 'approveActive') continue;
 			const request = {
 				formData: vi.fn(() => {
 					throw Error('body parsed');
@@ -618,7 +618,7 @@ describe('R48 status-only local contact marker', () => {
 			'?/markContacted&extra=1',
 			'?/reject&extra=1',
 			'?/approveTrial',
-			'?/approveActive',
+			'?/approveActive&extra=1',
 			'?/markContacted=',
 			''
 		]) {
@@ -878,7 +878,7 @@ describe('R49 local inquiry rejection', () => {
 			'?/reject&extra=1',
 			'?/reject=',
 			'?/approveTrial',
-			'?/approveActive',
+			'?/approveActive&extra=1',
 			''
 		]) {
 			const denied = await hooked('superadmin', demo, 'POST', query);
@@ -937,5 +937,210 @@ describe('R49 local inquiry rejection', () => {
 			expect(doc.save).toHaveBeenCalledTimes(1);
 		}
 		expect(mocks.send).not.toHaveBeenCalled();
+	});
+});
+
+describe('SQLite active approval', () => {
+	const target = 'r1-active-target';
+	const id = syntheticId(501);
+	const date = '2020-01-01T00:00:00.000Z';
+	const approve = actions.approveActive!;
+	function submit(
+		locals: App.Locals,
+		body: URLSearchParams | FormData = new URLSearchParams({ inquiryId: id })
+	) {
+		return approve({
+			locals,
+			request: new Request(url, { method: 'POST', body }),
+			url
+		} as Parameters<typeof approve>[0]);
+	}
+	function fixture(status = 'trial', academyStatus = 'trial') {
+		db.prepare('INSERT INTO academies(id,name,status,trial_ends_at) VALUES (?,?,?,?)').run(
+			target,
+			'Synthetic trial',
+			academyStatus,
+			date
+		);
+		db.prepare(
+			'INSERT INTO academy_inquiries(id,academy_name,contact_name,phone,email,region,status,trial_days,academy_id,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)'
+		).run(
+			id,
+			'Synthetic trial',
+			'Synthetic contact',
+			'01000000047',
+			'fixture@example.test',
+			'Synthetic',
+			status,
+			7,
+			target,
+			date,
+			date
+		);
+	}
+	function cleanup() {
+		db.prepare('DELETE FROM academy_inquiries WHERE id=?').run(id);
+		db.prepare('DELETE FROM academies WHERE id=?').run(target);
+	}
+	it('converts only the linked trial academy and inquiry atomically, preserves all other rows, and rejects repeat', async () => {
+		fixture();
+		try {
+			const actor = await context();
+			const before = snapshot();
+			expect(
+				(await read(actor, 'trial'))?.rows.find((row: { id: string }) => row.id === id)
+			).toMatchObject({
+				canApproveActive: true
+			});
+			await expect(submit(actor)).rejects.toMatchObject({
+				status: 303,
+				location: '/platform/inquiries'
+			});
+			const after = snapshot();
+			const approved = after.academy_inquiries.find((row) => row.id === id)!;
+			expect(approved).toEqual({
+				...before.academy_inquiries.find((row) => row.id === id),
+				status: 'approved',
+				processed_by_user_id: 'superadmin',
+				processed_at: approved.updated_at,
+				updated_at: approved.updated_at
+			});
+			expect(Date.parse(String(approved.processed_at))).toBeGreaterThan(Date.parse(date));
+			expect(after.academies).toEqual(
+				before.academies.map((row) =>
+					row.id === target ? { ...row, status: 'active', trial_ends_at: null } : row
+				)
+			);
+			expect(after.academy_inquiries.filter((row) => row.id !== id)).toEqual(
+				before.academy_inquiries.filter((row) => row.id !== id)
+			);
+			for (const table of Object.keys(before))
+				if (!['academies', 'academy_inquiries'].includes(table))
+					expect(after[table]).toEqual(before[table]);
+			expect(
+				(await read(actor, 'approved'))?.rows.find((row: { id: string }) => row.id === id)
+			).toMatchObject({
+				canApproveActive: false,
+				status: 'approved'
+			});
+			expect(await submit(actor)).toMatchObject({ status: 400 });
+			expect(snapshot()).toEqual(after);
+			noMongo();
+		} finally {
+			cleanup();
+		}
+	});
+	it('rejects unauthorized, forged, stale and non-demo contexts, without effects', async () => {
+		fixture();
+		try {
+			const admin = await context();
+			const before = snapshot();
+			for (const who of [
+				'testuser',
+				'r47-office',
+				'teacher-demo',
+				'parent-kim',
+				'r47-orphan',
+				null
+			]) {
+				const actor = await context(who);
+				await expect(submit(actor)).rejects.toMatchObject({ status: who ? 403 : 401 });
+				if (who)
+					expect(
+						await submit({
+							...actor,
+							academyMembership: admin.academyMembership,
+							simulationAcademyId: demo
+						})
+					).toMatchObject({ status: 403 });
+				const h = await hooked(who, demo, 'POST', '?/approveActive');
+				await expect(h.run()).rejects.toMatchObject({ status: 403 });
+				expect(h.resolve).not.toHaveBeenCalled();
+			}
+			expect(await submit(await context('superadmin', branch))).toMatchObject({ status: 403 });
+			expect(await submit({ ...admin, simulationAcademyId: null })).toMatchObject({ status: 403 });
+			db.exec(
+				"UPDATE memberships SET role='office' WHERE user_id='superadmin' AND academy_id='academy-demo'"
+			);
+			try {
+				expect(await submit(admin)).toMatchObject({ status: 403 });
+			} finally {
+				db.exec(
+					"UPDATE memberships SET role='super_admin' WHERE user_id='superadmin' AND academy_id='academy-demo'"
+				);
+			}
+			const valid = await hooked('superadmin', demo, 'POST', '?/approveActive');
+			expect((await valid.run()).status).toBe(200);
+			expect(valid.resolve).toHaveBeenCalledTimes(1);
+			for (const query of ['?/approveActive&extra=1', '?/approveActive=', '?/approveTrial']) {
+				const h = await hooked('superadmin', demo, 'POST', query);
+				await expect(h.run()).rejects.toMatchObject({ status: 405 });
+				expect(h.resolve).not.toHaveBeenCalled();
+			}
+			expect(snapshot()).toEqual(before);
+			noMongo();
+		} finally {
+			cleanup();
+		}
+	});
+	it('rejects invalid inputs, missing or non-trial inquiry and non-trial linked academy', async () => {
+		fixture();
+		try {
+			const actor = await context();
+			const before = snapshot();
+			for (const body of [
+				new URLSearchParams(),
+				new URLSearchParams({ inquiryId: 'invalid' }),
+				new URLSearchParams([
+					['inquiryId', id],
+					['inquiryId', id]
+				]),
+				new URLSearchParams({ inquiryId: id, academyId: branch })
+			])
+				expect(await submit(actor, body)).toMatchObject({ status: 400 });
+			expect(
+				await submit(actor, new URLSearchParams({ inquiryId: syntheticId(599) }))
+			).toMatchObject({ status: 404 });
+			expect(snapshot()).toEqual(before);
+			for (const status of ['new', 'contacted', 'approved', 'rejected']) {
+				db.prepare('UPDATE academy_inquiries SET status=? WHERE id=?').run(status, id);
+				const stable = snapshot();
+				expect(await submit(actor)).toMatchObject({ status: 400 });
+				expect(snapshot()).toEqual(stable);
+			}
+			db.prepare("UPDATE academy_inquiries SET status='trial',academy_id=NULL WHERE id=?").run(id);
+			const unlinked = snapshot();
+			expect(await submit(actor)).toMatchObject({ status: 400 });
+			expect(snapshot()).toEqual(unlinked);
+			db.prepare('UPDATE academy_inquiries SET academy_id=? WHERE id=?').run(target, id);
+			for (const status of ['active', 'inactive']) {
+				db.prepare('UPDATE academies SET status=? WHERE id=?').run(status, target);
+				const stable = snapshot();
+				expect(await submit(actor)).toMatchObject({ status: 400 });
+				expect(snapshot()).toEqual(stable);
+			}
+			noMongo();
+		} finally {
+			cleanup();
+		}
+	});
+	it('rolls back both tables if second update fails', async () => {
+		fixture();
+		try {
+			const actor = await context();
+			const before = snapshot();
+			db.exec(
+				"CREATE TRIGGER r1_approval_failure AFTER UPDATE ON academy_inquiries BEGIN SELECT RAISE(ABORT,'synthetic rollback'); END"
+			);
+			try {
+				expect(await submit(actor)).toMatchObject({ status: 500 });
+				expect(snapshot()).toEqual(before);
+				noMongo();
+			} finally {
+				db.exec('DROP TRIGGER r1_approval_failure');
+			}
+		} finally {
+			cleanup();
+		}
 	});
 });
