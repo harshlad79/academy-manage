@@ -24,6 +24,14 @@ let db: DatabaseSync;
 
 beforeAll(() => {
 	process.env.SIMULATION_DB_PATH = path;
+	const legacy = new DatabaseSync(path);
+	legacy.exec(`
+		CREATE TABLE academies (id TEXT PRIMARY KEY,name TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'active',trial_ends_at TEXT);
+		CREATE TABLE invoices (id TEXT PRIMARY KEY,academy_id TEXT NOT NULL REFERENCES academies(id),enrollment_id TEXT,student_id TEXT NOT NULL,amount_krw INTEGER NOT NULL,status TEXT NOT NULL);
+		INSERT INTO academies(id,name) VALUES ('r5-legacy','Legacy fixture');
+		INSERT INTO invoices(id,academy_id,enrollment_id,student_id,amount_krw,status) VALUES ('r5-legacy-invoice','r5-legacy','legacy-enrollment','legacy-student',1234,'open');
+	`);
+	legacy.close();
 	sim.ensureSimulationSeed();
 	db = new DatabaseSync(path);
 	db.exec(`
@@ -299,7 +307,7 @@ describe('partial receipt aggregate and transaction boundaries', () => {
 	});
 });
 
-describe('SQLite unpaid invoice deletion', () => {
+describe('SQLite invoice creation and unpaid deletion', () => {
 	function snapshot() {
 		const tables = db
 			.prepare(
@@ -437,6 +445,152 @@ describe('SQLite unpaid invoice deletion', () => {
 			expect(snapshot()).toEqual(before);
 		} finally {
 			db.exec('DROP TRIGGER r4_fail_delete');
+		}
+	});
+
+	function create(actor: App.Locals, fields: Record<string, string> | URLSearchParams) {
+		const action = actions.create!;
+		return action({
+			locals: actor,
+			request: new Request('http://localhost/payments?/create', {
+				method: 'POST',
+				body: new URLSearchParams(fields)
+			})
+		} as Parameters<typeof action>[0]);
+	}
+	const invoiceFields = {
+		enrollmentId: 'enrollment-1',
+		amountKrw: '43210',
+		dueDate: '2028-02-29',
+		description: ''
+	};
+	it('preserves legacy invoice data without inventing due dates', async () => {
+		expect(db.prepare("SELECT * FROM invoices WHERE id='r5-legacy-invoice'").get()).toEqual({
+			id: 'r5-legacy-invoice',
+			academy_id: 'r5-legacy',
+			enrollment_id: 'legacy-enrollment',
+			student_id: 'legacy-student',
+			amount_krw: 1234,
+			status: 'open',
+			due_date: null
+		});
+		expect(
+			(await read('testuser'))?.rows.find((r: { id: string }) => r.id === 'invoice-1')
+		).toMatchObject({ dueDate: null });
+	});
+	it('persists valid date for existing authorized roles and only the selected tenant', async () => {
+		for (const [actor, academy, enrollment, student] of [
+			['testuser', 'academy-demo', 'enrollment-1', 'student-1'],
+			['office-test', 'academy-demo', 'enrollment-1', 'student-1'],
+			['superadmin', 'academy-demo', 'enrollment-1', 'student-1'],
+			['foreign-admin', 'academy-foreign', 'foreign-enrollment', 'foreign-student']
+		]) {
+			const before = snapshot();
+			const who = selected(actor, academy);
+			expect(await create(who, { ...invoiceFields, enrollmentId: enrollment })).toMatchObject({
+				success: true
+			});
+			const after = snapshot();
+			const added = after.invoices.filter(
+				(row) => !before.invoices.some((old) => old.id === row.id)
+			);
+			expect(added).toEqual([
+				{
+					id: expect.any(String),
+					academy_id: academy,
+					enrollment_id: enrollment,
+					student_id: student,
+					amount_krw: 43210,
+					status: 'open',
+					due_date: '2028-02-29'
+				}
+			]);
+			const id = String(added[0].id);
+			expect({ ...after, invoices: after.invoices.filter((row) => row.id !== id) }).toEqual(before);
+			expect((await read(actor))?.rows.find((r: { id: string }) => r.id === id)).toMatchObject({
+				dueDate: '2028-02-29',
+				amountKrw: 43210,
+				receivedKrw: 0,
+				remainingKrw: 43210
+			});
+			if (actor !== 'superadmin')
+				expect(
+					(await read(actor))?.matchingLines.find((r: { id: string }) => r.id === id)
+				).toMatchObject({ dueDate: '2028-02-29' });
+			expect(await remove(who, { id })).toMatchObject({ success: true });
+			expect(snapshot()).toEqual(before);
+		}
+	});
+	it('rejects invalid calendar dates, missing date, duplicate fields and foreign enrollment without writes', async () => {
+		const before = snapshot(),
+			actor = selected('testuser');
+		for (const dueDate of [
+			'',
+			'2027-02-29',
+			'2028-02-30',
+			'2028-2-29',
+			'0000-01-01',
+			'2028-01-01T00:00:00Z'
+		]) {
+			expect(await create(actor, { ...invoiceFields, dueDate })).toMatchObject({ status: 400 });
+		}
+		const missing = new URLSearchParams(invoiceFields);
+		missing.delete('dueDate');
+		const duplicate = new URLSearchParams(invoiceFields);
+		duplicate.append('dueDate', '2028-03-01');
+		for (const fields of [
+			missing,
+			duplicate,
+			new URLSearchParams({ ...invoiceFields, academyId: 'academy-foreign' }),
+			new URLSearchParams({ ...invoiceFields, enrollmentId: 'foreign-enrollment' }),
+			new URLSearchParams({ ...invoiceFields, amountKrw: '0' })
+		]) {
+			expect(await create(actor, fields)).toMatchObject({ status: 400 });
+		}
+		expect(snapshot()).toEqual(before);
+	});
+	it('revalidates role and academy on date-bearing creation', async () => {
+		const before = snapshot();
+		expect(await create(selected(null), invoiceFields)).toMatchObject({ status: 401 });
+		for (const actor of [
+			selected('teacher-demo'),
+			selected('parent-kim'),
+			selected('testuser', null),
+			selected('testuser', 'academy-foreign'),
+			{
+				...selected('teacher-demo'),
+				academyMembership: { role: 'academy_admin' as const, linkedTeacherId: null }
+			},
+			{
+				...selected('office-test'),
+				academyMembership: { role: 'super_admin' as const, linkedTeacherId: null }
+			}
+		]) {
+			expect(await create(actor, invoiceFields)).toMatchObject({ status: 403 });
+		}
+		const stale = selected('office-test');
+		db.exec(
+			"UPDATE memberships SET role='teacher' WHERE user_id='office-test' AND academy_id='academy-demo'"
+		);
+		try {
+			expect(await create(stale, invoiceFields)).toMatchObject({ status: 403 });
+		} finally {
+			db.exec(
+				"UPDATE memberships SET role='office' WHERE user_id='office-test' AND academy_id='academy-demo'"
+			);
+		}
+		expect(snapshot()).toEqual(before);
+	});
+	it('rolls back a failed date-bearing invoice insert', async () => {
+		const before = snapshot();
+		db.exec(
+			"CREATE TRIGGER r5_fail_insert AFTER INSERT ON invoices WHEN NEW.due_date='2028-02-29' BEGIN SELECT RAISE(ABORT,'fixture rollback'); END"
+		);
+		try {
+			expect(await create(selected('testuser'), invoiceFields)).toMatchObject({ status: 500 });
+			expect(snapshot()).toEqual(before);
+		} finally {
+			db.exec('DROP TRIGGER r5_fail_insert');
 		}
 	});
 });

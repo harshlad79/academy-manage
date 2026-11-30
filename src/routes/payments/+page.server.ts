@@ -464,12 +464,35 @@ export const actions: Actions = {
 		const enrollmentId = String(data.get('enrollmentId') ?? '');
 		const amount = parseAmount(String(data.get('amountKrw') ?? ''));
 		if (isSqliteSimulationMode()) {
+			if (
+				[...data.entries()].some(
+					([key, value]) =>
+						!['enrollmentId', 'amountKrw', 'dueDate', 'description'].includes(key) ||
+						typeof value !== 'string' ||
+						data.getAll(key).length !== 1
+				)
+			)
+				return fail(400, { error: '청구 입력이 올바르지 않습니다.' });
 			if ('error' in amount) return fail(400, { error: amount.error });
-			const actor = simulationFinanceActor(locals.user?.id ?? '', locals.simulationAcademyId);
-			if (!actor) return fail(403, { error: '수납 권한이 없습니다.' });
-			if (!simulationCreateInvoice(enrollmentId, amount.value, actor.academyId))
-				return fail(400, { error: '선택한 수강이 없습니다.' });
-			return { success: true as const };
+			const dueDate = String(data.get('dueDate') ?? '').trim();
+			if (!isYmdSeoulCalendarDate(dueDate))
+				return fail(400, { error: '납부기한 날짜가 올바르지 않습니다.' });
+			try {
+				const result = simulationCreateInvoice(
+					locals.user!.id,
+					locals.simulationAcademyId,
+					rg.membership.role,
+					enrollmentId,
+					amount.value,
+					dueDate
+				);
+				if (result === 'forbidden') return fail(403, { error: '수납 권한이 없습니다.' });
+				if (result === 'invalid') return fail(400, { error: '청구 입력이 올바르지 않습니다.' });
+				if (result === 'missing') return fail(400, { error: '선택한 수강이 없습니다.' });
+				return { success: true as const };
+			} catch {
+				return fail(500, { error: '청구를 저장하지 못했습니다.' });
+			}
 		}
 		let academyId;
 		try {

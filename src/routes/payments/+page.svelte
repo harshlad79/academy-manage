@@ -665,7 +665,7 @@
 												{line.courseName}
 												&nbsp;·&nbsp;
 												{line.description}
-												&nbsp;·&nbsp;기한&nbsp;{line.dueDate}
+												&nbsp;·&nbsp;기한&nbsp;{line.dueDate || '—'}
 											</option>
 										{/each}
 									</select>
@@ -713,7 +713,7 @@
 									</div>
 								{/if}
 							</td>
-							<td class="px-4 py-3 text-gray-600">{row.dueDate}</td>
+							<td class="px-4 py-3 text-gray-600">{row.dueDate ?? '—'}</td>
 							<td class="px-4 py-3">
 								{#if row.status === 'open'}
 									<span

@@ -45,7 +45,16 @@ test('invoice revenue belongs only to the purchased course', () => {
 	sim.simulationCreateEnrollment('testuser', 'academy-demo', 'student-1', course.id);
 	const enrollment = sim.simulationEnrollments('academy-demo', 'student-1', course.id)
 		.enrollments[0];
-	sim.simulationCreateInvoice(enrollment.id, 12345);
+	expect(
+		sim.simulationCreateInvoice(
+			'testuser',
+			'academy-demo',
+			'academy_admin',
+			enrollment.id,
+			12345,
+			'2026-09-30'
+		)
+	).toBe('ok');
 	const invoice = sim.simulationPaymentsData().rows.find((i) => i.amountKrw === 12345)!;
 	expect(invoice.courseName).toBe('Other course');
 	const report = sim.simulationCourseRevenueData('2026-09', 'academy_admin', null);

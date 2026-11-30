@@ -182,6 +182,53 @@ describe('SQLite authenticated linked parent portal', () => {
 			status: 403
 		});
 	});
+	it('shows only persisted linked open invoice dates and derives earliest known date', async () => {
+		db.exec(`
+			UPDATE invoices SET due_date='2028-05-20' WHERE id='ia1';
+			UPDATE invoices SET due_date='2028-01-01' WHERE id='ia2';
+			UPDATE invoices SET due_date='2028-02-01' WHERE id='ia3';
+			UPDATE invoices SET due_date='2028-03-01' WHERE id='ib1';
+			UPDATE invoices SET due_date='2027-01-01' WHERE id LIKE 'bad-%';
+			INSERT INTO invoices(id,academy_id,enrollment_id,student_id,amount_krw,status,due_date) VALUES
+			('r5-parent-earlier','portal-a','ea2','a2',1234,'open','2028-04-20'),
+			('r5-parent-unknown','portal-a','ea1','a1',2345,'open',NULL);
+		`);
+		try {
+			const before = snapshot();
+			const a = await read(await context());
+			expect(a).toMatchObject({
+				earliestOpenDueDate: '2028-04-20',
+				openInvoiceLines: expect.arrayContaining([
+					{
+						id: 'ia1',
+						studentName: 'Alpha',
+						courseName: 'A course',
+						description: '수강료',
+						amountKrw: 7500,
+						dueDate: '2028-05-20'
+					},
+					expect.objectContaining({ id: 'r5-parent-earlier', dueDate: '2028-04-20' }),
+					expect.objectContaining({ id: 'r5-parent-unknown', dueDate: null })
+				])
+			});
+			expect(a?.openInvoiceLines).toHaveLength(3);
+			expect(await read(await context('portal-b'))).toMatchObject({
+				earliestOpenDueDate: '2028-03-01'
+			});
+			expect(await read(await context('portal-a', 'portal-other'))).toMatchObject({
+				earliestOpenDueDate: '2028-02-01'
+			});
+			expect(await read(await context('portal-a', 'portal-empty'))).toMatchObject({
+				earliestOpenDueDate: null,
+				openInvoiceLines: []
+			});
+			expect(snapshot()).toEqual(before);
+		} finally {
+			db.exec(
+				"DELETE FROM invoices WHERE id IN ('r5-parent-earlier','r5-parent-unknown'); UPDATE invoices SET due_date=NULL"
+			);
+		}
+	});
 	it('revalidates link and membership on each load; no resurrection, flag honored', async () => {
 		const a = await context();
 		db.exec(

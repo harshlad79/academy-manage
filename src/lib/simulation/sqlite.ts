@@ -192,7 +192,8 @@ function getDatabase(): DatabaseSync {
 			enrollment_id TEXT,
 			student_id TEXT NOT NULL,
 			amount_krw INTEGER NOT NULL,
-			status TEXT NOT NULL
+			status TEXT NOT NULL,
+			due_date TEXT
 		);
 		CREATE TABLE IF NOT EXISTS announcements (
 			id TEXT PRIMARY KEY,
@@ -298,6 +299,14 @@ function getDatabase(): DatabaseSync {
 	} catch {
 		/* existing schema */
 	}
+	// Existing invoices have no recorded due date; keep it unknown.
+	if (
+		!database
+			.prepare('PRAGMA table_info(invoices)')
+			.all()
+			.some((column) => column.name === 'due_date')
+	)
+		database.exec('ALTER TABLE invoices ADD COLUMN due_date TEXT');
 	// Additive migration only: existing conversion timestamps are never fabricated.
 	if (
 		!database
@@ -2404,7 +2413,7 @@ export function simulationPaymentsData(statusFilter = '', academyId = 'academy-d
 		.all(academyId) as Array<{ id: string; label: string }>;
 	const rows = db
 		.prepare(
-			`SELECT i.id, i.amount_krw AS amountKrw, i.status, (${deletableInvoice}) AS canDelete, i.student_id AS studentId, s.name AS studentName, c.name AS courseName, '수강료' AS description, date('now') AS dueDate, CASE WHEN i.status = 'paid' THEN totals.lastPaidAt ELSE NULL END AS paidAt, COALESCE(totals.received,0) AS receivedKrw, CASE WHEN i.status = 'paid' THEN 0 ELSE MAX(0,i.amount_krw - COALESCE(totals.received,0)) END AS remainingKrw FROM invoices i JOIN students s ON s.id = i.student_id AND s.academy_id = i.academy_id LEFT JOIN enrollments e ON e.id = i.enrollment_id AND e.academy_id = i.academy_id LEFT JOIN courses c ON c.id = e.course_id AND c.academy_id = i.academy_id LEFT JOIN (SELECT academy_id, invoice_id, SUM(amount_krw) AS received, MAX(paid_at) AS lastPaidAt FROM payments GROUP BY academy_id,invoice_id) totals ON totals.academy_id = i.academy_id AND totals.invoice_id = i.id WHERE i.academy_id = ? AND (? = '' OR i.status = ?) ORDER BY i.id DESC`
+			`SELECT i.id, i.amount_krw AS amountKrw, i.status, (${deletableInvoice}) AS canDelete, i.student_id AS studentId, s.name AS studentName, c.name AS courseName, '수강료' AS description, i.due_date AS dueDate, CASE WHEN i.status = 'paid' THEN totals.lastPaidAt ELSE NULL END AS paidAt, COALESCE(totals.received,0) AS receivedKrw, CASE WHEN i.status = 'paid' THEN 0 ELSE MAX(0,i.amount_krw - COALESCE(totals.received,0)) END AS remainingKrw FROM invoices i JOIN students s ON s.id = i.student_id AND s.academy_id = i.academy_id LEFT JOIN enrollments e ON e.id = i.enrollment_id AND e.academy_id = i.academy_id LEFT JOIN courses c ON c.id = e.course_id AND c.academy_id = i.academy_id LEFT JOIN (SELECT academy_id, invoice_id, SUM(amount_krw) AS received, MAX(paid_at) AS lastPaidAt FROM payments GROUP BY academy_id,invoice_id) totals ON totals.academy_id = i.academy_id AND totals.invoice_id = i.id WHERE i.academy_id = ? AND (? = '' OR i.status = ?) ORDER BY i.id DESC`
 		)
 		.all(academyId, statusFilter, statusFilter) as Array<{
 		id: string;
@@ -2417,7 +2426,7 @@ export function simulationPaymentsData(statusFilter = '', academyId = 'academy-d
 		studentName: string;
 		courseName: string;
 		description: string;
-		dueDate: string;
+		dueDate: string | null;
 		paidAt: string | null;
 	}>;
 	const matchingLines = rows.filter((r) => r.status === 'open' && r.receivedKrw === 0);
@@ -2665,7 +2674,7 @@ function readSimulationDepositPreview(
 			.prepare(
 				`
    SELECT i.id, e.id AS enrollmentId, s.name AS studentName, c.name AS courseName,
-          i.amount_krw AS amountKrw, '수강료' AS description, '' AS dueDate, i.status, NULL AS paidAt
+          i.amount_krw AS amountKrw, '수강료' AS description, COALESCE(i.due_date,'') AS dueDate, i.status, NULL AS paidAt
    FROM invoices i
    JOIN enrollments e ON e.id=i.enrollment_id AND e.academy_id=i.academy_id AND e.student_id=i.student_id
    JOIN students s ON s.id=i.student_id AND s.academy_id=i.academy_id
@@ -3087,27 +3096,55 @@ export function simulationCourseRevenueData(
 }
 
 export function simulationCreateInvoice(
+	userId: string,
+	selected: string | null | undefined,
+	expectedRole: string,
 	enrollmentId: string,
 	amountKrw: number,
-	academyId = 'academy-demo'
-): boolean {
+	dueDate: string
+): 'ok' | 'forbidden' | 'invalid' | 'missing' {
+	if (!userId || !selected) return 'forbidden';
+	if (
+		!validPreviewId(enrollmentId) ||
+		!Number.isSafeInteger(amountKrw) ||
+		amountKrw < 1 ||
+		amountKrw > 1_000_000_000 ||
+		!isYmdSeoulCalendarDate(dueDate)
+	)
+		return 'invalid';
 	ensureSimulationSeed();
 	const db = getDatabase();
-	const enrollment = db
-		.prepare('SELECT id, student_id AS studentId FROM enrollments WHERE academy_id = ? AND id = ?')
-		.get(academyId, enrollmentId) as { id: string; studentId: string } | undefined;
-	if (!enrollment) return false;
-	db.prepare(
-		'INSERT INTO invoices (id, academy_id, enrollment_id, student_id, amount_krw, status) VALUES (?, ?, ?, ?, ?, ?)'
-	).run(
-		`invoice-${randomUUID()}`,
-		academyId,
-		enrollment.id,
-		enrollment.studentId,
-		amountKrw,
-		'open'
-	);
-	return true;
+	db.exec('BEGIN IMMEDIATE');
+	try {
+		const actor = simulationFinanceActor(userId, selected);
+		if (!actor || actor.role !== expectedRole) return 'forbidden';
+		const enrollment = db
+			.prepare(
+				`SELECT e.id,e.student_id AS studentId FROM enrollments e
+			JOIN students s ON s.id=e.student_id AND s.academy_id=e.academy_id
+			JOIN courses c ON c.id=e.course_id AND c.academy_id=e.academy_id
+			WHERE e.academy_id=? AND e.id=?`
+			)
+			.get(actor.academyId, enrollmentId) as { id: string; studentId: string } | undefined;
+		if (!enrollment) return 'missing';
+		const result = db
+			.prepare(
+				"INSERT INTO invoices (id,academy_id,enrollment_id,student_id,amount_krw,status,due_date) VALUES (?,?,?,?,?,'open',?)"
+			)
+			.run(
+				`invoice-${randomUUID()}`,
+				actor.academyId,
+				enrollment.id,
+				enrollment.studentId,
+				amountKrw,
+				dueDate
+			);
+		if (result.changes !== 1) throw new Error('Invoice insert did not create one row');
+		db.exec('COMMIT');
+		return 'ok';
+	} finally {
+		if (db.isTransaction) db.exec('ROLLBACK');
+	}
 }
 
 type ManualReceiptResult = 'ok' | 'missing' | 'paid' | 'forbidden' | 'invalid' | 'conflict';
@@ -3487,7 +3524,7 @@ const portalPaymentScope = `WITH linked AS (
 			FROM enrollments e JOIN linked s ON s.id=e.student_id AND s.academy_id=e.academy_id
 			JOIN courses c ON c.id=e.course_id AND c.academy_id=e.academy_id
 		), scoped_invoices AS (
-			SELECT i.id,i.academy_id,i.amount_krw,i.status,e.studentName,e.courseName
+			SELECT i.id,i.academy_id,i.amount_krw,i.status,i.due_date,e.studentName,e.courseName
 			FROM invoices i JOIN scoped_enrollments e ON e.id=i.enrollment_id
 			AND e.academy_id=i.academy_id AND e.student_id=i.student_id
 			WHERE i.status IN ('open','paid')
@@ -3578,7 +3615,6 @@ export function simulationPortalData(userId: string, academyId: string) {
 							Date.parse(member.trialEndsAt) < Date.now())
 					? ('trial_locked' as const)
 					: ('active' as const);
-		// Persisted due-date source is not available in SQLite.
 		const scope = portalPaymentScope;
 		const rows = parentPortalEnabled
 			? (db
@@ -3605,7 +3641,7 @@ export function simulationPortalData(userId: string, academyId: string) {
 						scope +
 							`SELECT i.id,i.studentName,i.courseName,'수강료' AS description,
 			MAX(0,i.amount_krw-COALESCE((SELECT SUM(p.amount_krw) FROM scoped_payments p WHERE p.invoice_id=i.id AND p.academy_id=i.academy_id),0)) AS amountKrw,
-			NULL AS dueDate FROM scoped_invoices i WHERE i.status='open' ORDER BY i.id`
+			i.due_date AS dueDate FROM scoped_invoices i WHERE i.status='open' ORDER BY i.id`
 					)
 					.all(academyId, userId) as Array<{
 					id: string;
@@ -3613,9 +3649,19 @@ export function simulationPortalData(userId: string, academyId: string) {
 					courseName: string;
 					description: string;
 					amountKrw: number;
-					dueDate: null;
+					dueDate: string | null;
 				}>)
 			: [];
+		let earliestOpenDueDate: string | null = null;
+		for (const line of openInvoiceLines) {
+			const d = line.dueDate;
+			if (
+				d &&
+				isYmdSeoulCalendarDate(d) &&
+				(earliestOpenDueDate === null || d < earliestOpenDueDate)
+			)
+				earliestOpenDueDate = d;
+		}
 		const paymentHistoryCap = 40;
 		const recentAttendanceCap = 48;
 		const paymentRows = parentPortalEnabled
@@ -3687,7 +3733,7 @@ export function simulationPortalData(userId: string, academyId: string) {
 			announcements,
 			students,
 			openInvoiceLines,
-			earliestOpenDueDate: null,
+			earliestOpenDueDate,
 			paymentHistory,
 			recentAttendance,
 			recentAttendanceCap,
