@@ -4122,54 +4122,94 @@ export function simulationUpdateAcademyFlags(
 }
 
 export function simulationMutateMember(
+	actorId: string,
+	selected: string | null | undefined,
+	expectedRole: SimulationRole,
 	academyId: string,
 	action: 'add' | 'remove' | 'link',
 	userId: string,
 	role: string,
 	teacherId: string
-): string | null {
-	const data = simulationAcademyMembersData(academyId);
-	if (!data) return '학원을 찾을 수 없습니다.';
-	if (!userId || userId.length > 128) return '사용자 ID(128자 이내)를 입력하세요.';
+): { status: 400 | 403; error: string } | null {
+	if (selected !== 'academy-demo' || expectedRole !== 'super_admin' || !actorId)
+		return { status: 403, error: '멤버 관리 권한이 없습니다.' };
+	if (!userId || userId.length > 128)
+		return { status: 400, error: '사용자 ID(128자 이내)를 입력하세요.' };
 	const db = getDatabase();
-	const member = data.rows.find((r) => r.userId === userId);
-	if (action === 'remove') {
-		if (!member) return '멤버십을 찾을 수 없습니다.';
-		if (
-			member.role === 'super_admin' &&
-			data.rows.filter((r) => r.role === 'super_admin').length <= 1
-		)
-			return '이 학원의 마지막 전체관리자(super_admin) 멤버십은 삭제할 수 없습니다.';
-		db.prepare('DELETE FROM memberships WHERE academy_id = ? AND user_id = ?').run(
-			academyId,
-			userId
-		);
+	db.exec('BEGIN IMMEDIATE');
+	try {
+		const actor = selectedSimulationMembership(actorId, selected);
+		if (!actor || actor.role !== 'super_admin')
+			return { status: 403, error: '멤버 관리 권한이 없습니다.' };
+		if (!db.prepare('SELECT id FROM academies WHERE id=?').get(academyId))
+			return { status: 400, error: '학원을 찾을 수 없습니다.' };
+		const member = db
+			.prepare('SELECT role FROM memberships WHERE academy_id=? AND user_id=?')
+			.get(academyId, userId);
+		if (action === 'remove') {
+			if (!member) return { status: 400, error: '멤버십을 찾을 수 없습니다.' };
+			if (
+				member.role === 'super_admin' &&
+				!db
+					.prepare(
+						"SELECT 1 FROM memberships m JOIN users u ON u.id=m.user_id WHERE m.academy_id=? AND m.role='super_admin' AND m.user_id<>?"
+					)
+					.get(academyId, userId)
+			)
+				return {
+					status: 400,
+					error: '이 학원의 마지막 전체관리자(super_admin) 멤버십은 삭제할 수 없습니다.'
+				};
+			const result = db
+				.prepare('DELETE FROM memberships WHERE academy_id=? AND user_id=?')
+				.run(academyId, userId);
+			if (result.changes !== 1) throw new Error('Membership delete did not affect one row');
+		} else {
+			if (!db.prepare('SELECT id FROM users WHERE id=?').get(userId))
+				return { status: 400, error: '등록된 사용자 ID가 아닙니다.' };
+			if (action === 'add') {
+				if (!['academy_admin', 'office', 'teacher', 'parent'].includes(role))
+					return { status: 400, error: '허용되지 않은 역할입니다.' };
+				if (member) return { status: 400, error: '이미 이 학원에 대한 멤버십이 있습니다.' };
+			} else if (member?.role !== 'teacher') {
+				return { status: 400, error: '강사(teacher) 멤버십만 강사 프로필을 연결할 수 있습니다.' };
+			}
+			const linkedId = action === 'link' || role === 'teacher' ? teacherId : '';
+			if (linkedId) {
+				if (
+					!db
+						.prepare('SELECT id FROM teachers WHERE academy_id=? AND id=?')
+						.get(academyId, linkedId)
+				)
+					return { status: 400, error: '이 학원의 강사 프로필이 아닙니다.' };
+				if (
+					db
+						.prepare(
+							'SELECT 1 FROM memberships WHERE academy_id=? AND linked_teacher_id=? AND user_id<>?'
+						)
+						.get(academyId, linkedId, userId)
+				)
+					return { status: 400, error: '이미 다른 멤버십에 연결된 강사입니다.' };
+			}
+			const result =
+				action === 'add'
+					? db
+							.prepare(
+								'INSERT INTO memberships (user_id,academy_id,role,linked_teacher_id) VALUES (?,?,?,?)'
+							)
+							.run(userId, academyId, role, linkedId || null)
+					: db
+							.prepare(
+								'UPDATE memberships SET linked_teacher_id=? WHERE academy_id=? AND user_id=?'
+							)
+							.run(linkedId || null, academyId, userId);
+			if (result.changes !== 1) throw new Error('Membership write did not affect one row');
+		}
+		db.exec('COMMIT');
 		return null;
+	} finally {
+		if (db.isTransaction) db.exec('ROLLBACK');
 	}
-	if (action === 'add') {
-		if (!['academy_admin', 'office', 'teacher', 'parent'].includes(role))
-			return '허용되지 않은 역할입니다.';
-		if (member) return '이미 이 학원에 대한 멤버십이 있습니다.';
-	} else if (member?.role !== 'teacher') {
-		return '강사(teacher) 멤버십만 강사 프로필을 연결할 수 있습니다.';
-	}
-	const linkedId = action === 'link' || role === 'teacher' ? teacherId : '';
-	if (linkedId) {
-		if (!data.teacherOptions.some((t) => t.id === linkedId))
-			return '이 학원의 강사 프로필이 아닙니다.';
-		if (data.rows.some((r) => r.userId !== userId && r.linkedTeacherId === linkedId))
-			return '이미 다른 멤버십에 연결된 강사입니다.';
-	}
-	if (action === 'add') {
-		db.prepare(
-			'INSERT INTO memberships (user_id, academy_id, role, linked_teacher_id) VALUES (?, ?, ?, ?)'
-		).run(userId, academyId, role, linkedId || null);
-	} else {
-		db.prepare(
-			'UPDATE memberships SET linked_teacher_id = ? WHERE academy_id = ? AND user_id = ?'
-		).run(linkedId || null, academyId, userId);
-	}
-	return null;
 }
 
 /** Public platform-level intake only. Never selects or creates an academy or identity. */

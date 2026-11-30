@@ -80,19 +80,73 @@ test('member mutations stay within the selected academy and protect its last sup
 	const academy = sim
 		.simulationAcademiesData()
 		.rows.find((r) => r.name === 'Platform verification')!;
-	expect(sim.simulationMutateMember(academy.id, 'add', 'lane-member', 'office', '')).toBeNull();
-	expect(sim.simulationAcademyMembersData(academy.id)!.rows.map((r) => r.userId)).toContain(
-		'lane-member'
-	);
-	expect(sim.simulationAcademyMembersData('academy-demo')!.rows.map((r) => r.userId)).not.toContain(
-		'lane-member'
-	);
-	expect(sim.simulationMutateMember(academy.id, 'add', 'lane-member', 'office', '')).toBeTruthy();
-	expect(sim.simulationMutateMember(academy.id, 'remove', 'superadmin', 'office', '')).toBeTruthy();
 	expect(
-		sim.simulationMutateMember(academy.id, 'link', 'lane-member', '', 'teacher-demo')
+		sim.simulationMutateMember(
+			'superadmin',
+			'academy-demo',
+			'super_admin',
+			academy.id,
+			'add',
+			'testuser',
+			'office',
+			''
+		)
+	).toBeNull();
+	expect(sim.simulationAcademyMembersData(academy.id)!.rows.map((r) => r.userId)).toContain(
+		'testuser'
+	);
+	expect(
+		sim.simulationAcademyMembersData('academy-demo')!.rows.find((r) => r.userId === 'testuser')
+			?.role
+	).toBe('academy_admin');
+	expect(
+		sim.simulationMutateMember(
+			'superadmin',
+			'academy-demo',
+			'super_admin',
+			academy.id,
+			'add',
+			'testuser',
+			'office',
+			''
+		)
 	).toBeTruthy();
-	expect(sim.simulationMutateMember(academy.id, 'remove', 'lane-member', 'office', '')).toBeNull();
+	expect(
+		sim.simulationMutateMember(
+			'superadmin',
+			'academy-demo',
+			'super_admin',
+			academy.id,
+			'remove',
+			'superadmin',
+			'office',
+			''
+		)
+	).toBeTruthy();
+	expect(
+		sim.simulationMutateMember(
+			'superadmin',
+			'academy-demo',
+			'super_admin',
+			academy.id,
+			'link',
+			'testuser',
+			'',
+			'teacher-demo'
+		)
+	).toBeTruthy();
+	expect(
+		sim.simulationMutateMember(
+			'superadmin',
+			'academy-demo',
+			'super_admin',
+			academy.id,
+			'remove',
+			'testuser',
+			'office',
+			''
+		)
+	).toBeNull();
 	expect(sim.simulationAcademyMembersData(academy.id)!.rows.map((r) => r.userId)).toEqual([
 		'superadmin'
 	]);

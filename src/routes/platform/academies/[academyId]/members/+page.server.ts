@@ -17,22 +17,45 @@ import {
 } from '$lib/server/academy-members-invite';
 import type { Actions, PageServerLoad } from './$types';
 import { isSqliteSimulationMode } from '$lib/server/simulation-mode';
+import { validDirectoryFields } from '$lib/server/sqlite-student-scope';
 import { simulationAcademyMembersData, simulationMutateMember } from '$lib/simulation/sqlite';
 
 async function mutateSimulationMember(
 	request: Request,
+	locals: App.Locals,
+	membership: ReturnType<typeof ensurePlatformSuperAdmin>,
 	academyId: string,
 	action: 'add' | 'remove' | 'link'
 ) {
-	const fd = await request.formData();
-	const message = simulationMutateMember(
-		academyId,
-		action,
-		fd.get('userId')?.toString().trim() ?? '',
-		fd.get('role')?.toString().trim() ?? '',
-		fd.get('linkedTeacherId')?.toString().trim() ?? ''
-	);
-	if (message) return fail(400, { error: message });
+	let fd: FormData;
+	try {
+		fd = await request.formData();
+	} catch {
+		return fail(400, { error: '잘못된 멤버 입력입니다.' });
+	}
+	const fields =
+		action === 'add'
+			? ['userId', 'role', 'linkedTeacherId']
+			: action === 'remove'
+				? ['userId', 'role']
+				: ['userId', 'linkedTeacherId'];
+	if (!validDirectoryFields(fd, fields)) return fail(400, { error: '잘못된 멤버 입력입니다.' });
+	let result: ReturnType<typeof simulationMutateMember>;
+	try {
+		result = simulationMutateMember(
+			locals.user!.id,
+			locals.simulationAcademyId,
+			membership.role,
+			academyId,
+			action,
+			fd.get('userId')?.toString().trim() ?? '',
+			fd.get('role')?.toString().trim() ?? '',
+			fd.get('linkedTeacherId')?.toString().trim() ?? ''
+		);
+	} catch {
+		return fail(500, { error: '멤버 정보를 변경하지 못했습니다.' });
+	}
+	if (result) return fail(result.status, { error: result.error });
 	redirect(303, `/platform/academies/${academyId}/members`);
 }
 
@@ -50,8 +73,9 @@ export const load: PageServerLoad = async ({ params, locals, url }) => {
 
 export const actions: Actions = {
 	addMember: async ({ request, locals, params }) => {
-		ensurePlatformSuperAdmin(locals);
-		if (isSqliteSimulationMode()) return mutateSimulationMember(request, params.academyId, 'add');
+		const membership = ensurePlatformSuperAdmin(locals);
+		if (isSqliteSimulationMode())
+			return mutateSimulationMember(request, locals, membership, params.academyId, 'add');
 		const academyId = parseAcademyIdParam(params.academyId);
 		if (!academyId) return fail(400, { error: '잘못된 학원 ID입니다.' });
 		const fd = await request.formData();
@@ -95,8 +119,9 @@ export const actions: Actions = {
 		redirect(303, `/platform/academies/${academyId.toHexString()}/members`);
 	},
 	updateLinkedTeacher: async ({ request, locals, params }) => {
-		ensurePlatformSuperAdmin(locals);
-		if (isSqliteSimulationMode()) return mutateSimulationMember(request, params.academyId, 'link');
+		const membership = ensurePlatformSuperAdmin(locals);
+		if (isSqliteSimulationMode())
+			return mutateSimulationMember(request, locals, membership, params.academyId, 'link');
 		const academyId = parseAcademyIdParam(params.academyId);
 		if (!academyId) return fail(400, { error: '잘못된 학원 ID입니다.' });
 		const fd = await request.formData();
@@ -127,9 +152,9 @@ export const actions: Actions = {
 		redirect(303, `/platform/academies/${academyId.toHexString()}/members`);
 	},
 	removeMember: async ({ request, locals, params }) => {
-		ensurePlatformSuperAdmin(locals);
+		const membership = ensurePlatformSuperAdmin(locals);
 		if (isSqliteSimulationMode())
-			return mutateSimulationMember(request, params.academyId, 'remove');
+			return mutateSimulationMember(request, locals, membership, params.academyId, 'remove');
 		const academyId = parseAcademyIdParam(params.academyId);
 		if (!academyId) return fail(400, { error: '잘못된 학원 ID입니다.' });
 		const fd = await request.formData();
