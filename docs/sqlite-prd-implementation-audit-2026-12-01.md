@@ -47,7 +47,7 @@
 | P16 §6.3                    | 위임 및 지정 대상 계정 관리                           | D    | 현행 멤버십/강사 연결과 일반 계정 권한은 위임 계약과 다름. D03.                                                                                                                                                                                                      |
 | P17 §6.3                    | 초대 수락 및 실제 가입                                | D    | invite/accept 명시적 차단; 로컬 레코드는 토큰이 없는 local_only. D04/E01.                                                                                                                                                                                            |
 | P18 §6.4                    | 전체관리자 학원 생성                                  | A    | routes/platform/academies, sqlite-platform-academy-create; a51c0a2.                                                                                                                                                                                                  |
-| P19 §6.4                    | 전체관리자 상태 변경/플래그/멤버 관리                 | A    | B01 R10 및 B02 R11 완료. 플랫폼 직접 접근 B07 R14 완료; 미지원 초대 B08 별도.                                                                                                                                                                                        |
+| P19 §6.4                    | 전체관리자 상태 변경/플래그/멤버 관리                 | A    | B01 R10 및 B02 R11 완료. 플랫폼 직접 접근 B07 R14 및 미지원 초대 차단 B08 R15 완료.                                                                                                                                                                                  |
 | P20 §6.4                    | 플랫폼 진입·관리 화면 역할 가드                       | A    | B07 R14 직접 접근 및 권한 철회 검증 완료.                                                                                                                                                                                                                            |
 | P21 §6.5                    | 대상별 인앱 공지 및 조회                              | A    | routes/communications, simulationCommunicationsData, routes/p; sqlite-announcements, 00ef519.                                                                                                                                                                        |
 | P22 §6.5 및 2026-05-12 결정 | 소통 화면의 운영 통계                                 | C    | SQLite loader 집계 미반환 및 localTargeting 분기에서 기존 카드 숨김. C01.                                                                                                                                                                                            |
@@ -82,24 +82,24 @@
 
 근거: docs/superpowers/specs/2026-05-28-platform-and-academy-leads-design.md, 2026-05-15-invite-email-design.md, 2026-05-19-invite-sms-phone-design.md, 2026-05-19-live-oauth-design.md. 해당 설계의 관련 절과 실제 소스를 대조했다.
 
-| ID / 근거                             | 요구                                                            | 상태 | 증거/잔여                                                                                                    |
-| ------------------------------------- | --------------------------------------------------------------- | ---- | ------------------------------------------------------------------------------------------------------------ |
-| S01 플랫폼·Lead §2                    | 공개 학원 문의 저장·큐·상태·연락/거절                           | A    | fd7f6ad, d1ed651, a5ea44f, e1458c7; sqlite-academy-inquiry, sqlite-platform-inquiries.                       |
-| S02 플랫폼·Lead §2                    | trial 승인 및 기간 기본 7일, 원장 초대 기록                     | A    | R2 e616ee4; sqlite-platform-inquiries. 로컬 메타데이터만.                                                    |
-| S03 플랫폼·Lead §2                    | trial → active 정식 승인                                        | A    | R1 a958dfb; sqlite-platform-inquiries.                                                                       |
-| S04 플랫폼·Lead §2                    | 만료 업무 차단·안내 및 기존 예외                                | A    | R3 5b4ab2b, 명시 선택 쿠키 및 요청 경계; sqlite-trial-expiry. 쿠키 없는 경우 B05, 연락 CTA D08.              |
-| S05 플랫폼·Lead §3                    | 학원별 공개 상담 신청 및 내부 목록·등록                         | A    | 057967e, b8a04a5; sqlite-lead-scope.                                                                         |
-| S06 플랫폼·Lead §3                    | 상담 상태·상세·메모·종료 사유                                   | A    | 9c80271, 25f5336, dddecb0; sqlite-lead-detail, sqlite-lead-scope.                                            |
-| S07 플랫폼·Lead §3                    | 학생 전환 및 최초 수강일                                        | A    | 77924be, ab80347; sqlite-lead-convert, sqlite-lead-enrollment.                                               |
-| S08 플랫폼·Lead §3.2                  | 직접 등록 스태프 createdByUserId                                | C    | SQLite schema/insert 누락, Mongo 기존 등록은 actor 저장. C02.                                                |
-| S09 플랫폼·Lead §§3.2,6               | 선택적 담당자 및 같은 전화번호 최근 표시                        | D    | assignedToUserId 선택 계약; 동일 번호 자동 병합 제외. 최근순 목록 존재, 별도 동일 번호 표시의 의미 결정 D08. |
-| S10 초대 이메일/SMS §§6–7             | 로컬 메타데이터 생성                                            | A    | P15와 동일. 실제 수락·재발송/철회 전체 흐름 완료 아님.                                                       |
-| S11 초대 이메일/SMS §§6–7             | 플랫폼/학생 화면 초대 기록·철회 경로                            | D    | 플랫폼 목록 빈 초대 배열, SQLite 전용 경로 미구현; 학생 초대 명시 차단. D07. Mongo 전이 방지 B08은 별도.     |
-| S12 초대 이메일/SMS, OAuth 설계       | 스태프 이메일 일치, 부모 토큰 수락, 만료·일회 사용              | D    | SQLite 수락 차단 자체는 검증 완료. 진짜 수신자 신원/토큰 계약 D04 필요.                                      |
-| S13 알림·동의 설계 및 2026-09-10 결정 | 학부모 로컬 이메일 수신 설정                                    | A    | routes/p/settings, sqlite-parent-settings; e4af90b.                                                          |
-| S14 알림·동의                         | 부모 연락처/SMS/푸시 동의 및 실제 채널 연결                     | D/E  | 로컬 이메일 이외 설정은 별도 계약 D07; 실제 발송 E03.                                                        |
-| S15 플랫폼·Lead §6                    | 실제 trial 기간 중 외부 발송 제한                               | E    | 로컬은 외부 발송 경로 차단. 실제 운영 발송 연결 후 별도 시험 E03.                                            |
-| S16 설계의 제외 범위                  | 자동 수강/자녀 연결, slug/커스텀 도메인, 자동 연장 및 자동 병합 | F    | 현재 승인된 수동 절차 보존; 새 요구로 선정하지 않음.                                                         |
+| ID / 근거                             | 요구                                                            | 상태 | 증거/잔여                                                                                                            |
+| ------------------------------------- | --------------------------------------------------------------- | ---- | -------------------------------------------------------------------------------------------------------------------- |
+| S01 플랫폼·Lead §2                    | 공개 학원 문의 저장·큐·상태·연락/거절                           | A    | fd7f6ad, d1ed651, a5ea44f, e1458c7; sqlite-academy-inquiry, sqlite-platform-inquiries.                               |
+| S02 플랫폼·Lead §2                    | trial 승인 및 기간 기본 7일, 원장 초대 기록                     | A    | R2 e616ee4; sqlite-platform-inquiries. 로컬 메타데이터만.                                                            |
+| S03 플랫폼·Lead §2                    | trial → active 정식 승인                                        | A    | R1 a958dfb; sqlite-platform-inquiries.                                                                               |
+| S04 플랫폼·Lead §2                    | 만료 업무 차단·안내 및 기존 예외                                | A    | R3 5b4ab2b, 명시 선택 쿠키 및 요청 경계; sqlite-trial-expiry. 쿠키 없는 경우 B05, 연락 CTA D08.                      |
+| S05 플랫폼·Lead §3                    | 학원별 공개 상담 신청 및 내부 목록·등록                         | A    | 057967e, b8a04a5; sqlite-lead-scope.                                                                                 |
+| S06 플랫폼·Lead §3                    | 상담 상태·상세·메모·종료 사유                                   | A    | 9c80271, 25f5336, dddecb0; sqlite-lead-detail, sqlite-lead-scope.                                                    |
+| S07 플랫폼·Lead §3                    | 학생 전환 및 최초 수강일                                        | A    | 77924be, ab80347; sqlite-lead-convert, sqlite-lead-enrollment.                                                       |
+| S08 플랫폼·Lead §3.2                  | 직접 등록 스태프 createdByUserId                                | C    | SQLite schema/insert 누락, Mongo 기존 등록은 actor 저장. C02.                                                        |
+| S09 플랫폼·Lead §§3.2,6               | 선택적 담당자 및 같은 전화번호 최근 표시                        | D    | assignedToUserId 선택 계약; 동일 번호 자동 병합 제외. 최근순 목록 존재, 별도 동일 번호 표시의 의미 결정 D08.         |
+| S10 초대 이메일/SMS §§6–7             | 로컬 메타데이터 생성                                            | A    | P15와 동일. 실제 수락·재발송/철회 전체 흐름 완료 아님.                                                               |
+| S11 초대 이메일/SMS §§6–7             | 플랫폼/학생 화면 초대 기록·철회 경로                            | D    | 플랫폼 목록 빈 초대 배열, SQLite 전용 경로 미구현; 학생 초대 명시 차단. D07. Mongo 전이 방지 B08 R15 완료; D07 보류. |
+| S12 초대 이메일/SMS, OAuth 설계       | 스태프 이메일 일치, 부모 토큰 수락, 만료·일회 사용              | D    | SQLite 수락 차단 자체는 검증 완료. 진짜 수신자 신원/토큰 계약 D04 필요.                                              |
+| S13 알림·동의 설계 및 2026-09-10 결정 | 학부모 로컬 이메일 수신 설정                                    | A    | routes/p/settings, sqlite-parent-settings; e4af90b.                                                                  |
+| S14 알림·동의                         | 부모 연락처/SMS/푸시 동의 및 실제 채널 연결                     | D/E  | 로컬 이메일 이외 설정은 별도 계약 D07; 실제 발송 E03.                                                                |
+| S15 플랫폼·Lead §6                    | 실제 trial 기간 중 외부 발송 제한                               | E    | 로컬은 외부 발송 경로 차단. 실제 운영 발송 연결 후 별도 시험 E03.                                                    |
+| S16 설계의 제외 범위                  | 자동 수강/자녀 연결, slug/커스텀 도메인, 자동 연장 및 자동 병합 | F    | 현재 승인된 수동 절차 보존; 새 요구로 선정하지 않음.                                                                 |
 
 ## 5. 실행 가능한 잔여 작업 — 검증 보완(B) 및 누락 구현(C)
 
@@ -171,13 +171,14 @@
 - 실행 증거: baseline red 746d908e-2f69-4681-a8bd-fb4beaa1a0a8, 집중 green b81bb42d-9478-40c3-aa38-9cebb6614b87, 회귀 0cf151c5-adda-4d51-a443-edbbd278d21e, 최초 정적 검사 시험 타입 오류 65c6591c-022a-47a3-8d2f-2e2e58677a4c, 교정 후 회귀 7f35f8fa-10bc-4be2-8de3-76225bc5601c, 최종 정적 6e2b9c47-c09b-464e-896e-eb6a97b4a48a. Experience 1b0d1d4e-7ca1-43a1-8c17-3370dc49b94c, 6696c1bf-c6e4-4bd2-a9ec-0ffcd1c2c49c, b12014f4-58f7-4ecd-ab69-3ea0fc93262c, 65373cbf-ba8d-4f4a-a61b-f2a938ea1146, bb472b21-3332-4914-8499-3147a052743f, 828e6107-0560-4890-92c3-89487bad074b.
 - B07 종료, P20 기존 범위 A. B08 별도 유지, D10 미확정 금융 정책 변경 없음. 신규 플랫폼 권한 및 타 학원 플랫폼 접근 확대 없음. 전체 제품 시험·실제 브라우저 시험은 이번 회차 미실행. 외부 연동·push·merge·배포·운영 변경 없음.
 
-### B08 (P0) 미지원 초대 액션의 SQLite 실행 경계
+### B08 (P0) 미지원 초대 액션의 SQLite 실행 경계 — R15 완료
 
-- 근거: PRD §6.3, 승인 초대 설계 및 R3의 수락 금지.
-- 소스: src/routes/platform/academies/[academyId]/members/+page.server.ts의 createInvite/resendInvite/revokeInvite는 Mongo 경로; 학생 편집의 parentInviteSupported=false 및 직접 액션 차단, settings/members는 로컬 생성 전용, simulationRouteAllowed는 invite/accept 차단.
-- 부족: 플랫폼 직접 호출에서 SQLite 명시 차단 또는 기존 승인된 local_only 경로만 호출한다는 보장. 실제 외부 호출 재현 금지.
-- 검증: SQLite role별 직접 요청, 유효/비정상 ID, forged/stale/foreign scope, mock Mongo/발송 호출 0, 기존 로컬 초대·수락 경계 불변.
-- 선행조건: D04/D07 확정 전 안전한 미지원 경계만 처리. 토큰 발행·신원 변경·발송·멤버십 부여 금지.
+- 근거: PRD §6.3, 승인 초대 설계 및 기존 수락 금지. 기준 HEAD: 6ba5d6376bf164a72065eff649f7215c46cff053.
+- 재현: 플랫폼 createInvite/resendInvite/revokeInvite는 기존 전체관리자 역할 검사 이후 SQLite 실행 차단 없이 유효한 합성 ObjectId 입력에서 각각 createAcademyInvite/resendAcademyInvite/connectDB mock에 도달했다. 모든 외부 경로는 예외를 발생시키는 mock으로 차단하여 실제 MongoDB 접속·인증·발송은 수행하지 않았다. 비정상 ID는 기존 400 반환, 유효 ID는 요청 본문을 파싱하는 경로가 존재했다. 신규 기준 시험 13건 중 12건 실패, 기존 권한 철회 후 신규 hook 요청 차단 1건 통과.
+- 최소 수정: src/routes/platform/academies/[academyId]/members/+page.server.ts의 세 초대 액션에 기존 ensurePlatformSuperAdmin 직후 isSqliteSimulationMode 조건과 fail(403)을 각각 추가(제품 소스 6행). 학원 ID 해석·본문 파싱·Mongo 및 외부 처리 전에 종료한다. 기존 권한 검사·B01/B02/B07·Mongo 분기·학생 초대·설정·수락 경로는 변경하지 않았다. 신규 초대 처리 계층 없음. 플랫폼 기존 생성 폼 표시 자체는 이 실행 경계 수정 범위 밖이며 UI는 변경하지 않았다.
+- 검증: 신규 sqlite-platform-invite-boundary.test.ts 14건 포함 관련 11개 파일 135/135 PASS. 합성 유효 ObjectId/비정상 ID, 본문 파싱 차단, 역할별 직접 POST, 다른 학원/누락 선택, 위조 또는 철회된 locals, 철회 후 새 hook 요청을 검증했다. 기존 승인된 settings local_only 생성·저장 확인, 토큰 필드 없음, 설정 재발송·학생 SMS 생성/재발송·수락 조회/액션 차단 및 기존 초대 레코드 불변 확인. 신규 시험의 외부 처리 mock 호출 0건. 첫 수정 후 시험은 멤버십 삭제·재삽입으로 인한 rowid 순서 차이 때문에 1건 실패했으며, 논리적 행 정렬로 시험만 교정하여 통과했다. npm run check 오류/경고 0, 변경 TS ESLint·Prettier 및 git diff --check PASS.
+- 실행 증거: 기준 red 2aa53e0c-0292-455c-a8e9-81215a27d44e, 최초 수정 후 시험 순서 비교 실패 e29e5fe1-0673-4b64-929c-65e011b9b3bb, 교정 후 집중 green 37f7f145-fe57-4291-8aac-c28dc8f66171, 최종 회귀 c43931d1-1071-4d53-8864-23837b483a3a, 정적 b1fcaf99-5c26-4a08-9027-05a691911e1c. Experience 92ffbf63-d92b-44e6-9039-119c5647479b, 78d3883f-2011-4d30-8053-e2db122ab874, e782166d-d025-4c7b-8320-127eabf72e2e, 671a2651-1073-4277-897e-873017e9ee5e, c8674d4d-d858-4b45-ac06-b800613df9a3.
+- B08 종료. P19 기존 범위 A 유지, S11과 P17의 미확정 초대 계약 D04/D07 및 외부 연동 E01/E03 보류 유지. 토큰 발행·신원 변경·발송·멤버십 부여·실제 외부 호출·MongoDB 경로 변경·push·merge·배포·운영 변경 없음. 전체 제품 시험·실제 브라우저 시험은 미실행.
 
 ### C01 (P1) SQLite 소통 통계
 
@@ -259,7 +260,7 @@ D 항목의 확정되지 않은 세부 계약은 이 문서에서 설계하지 �
 
 ## 9. 다음 실행 순서 및 종료 기준
 
-1. B01은 R10, B02는 R11, B03은 R12 완료. B04 R13 확정 범위 수정 완료, D10 결정 보류. B07은 R14 완료. B08을 독립적으로 재현·최소 수정하거나 근거로 종료 판정한다. 먼저 권한/학원 격리 및 SQLite 경계.
+1. B01은 R10, B02는 R11, B03은 R12 완료. B04 R13 확정 범위 수정 완료, D10 결정 보류. B07은 R14, B08은 R15 완료. 기존 권한/학원 격리 및 SQLite 경계를 보존한다.
 2. C01, C02, C03을 각각 하나의 논리적 기능 단위로 처리한다. B05는 만료 안내 경계에 한해 보완한다.
 3. D01–D10은 사용자 결정 전 구현하지 않으며, E01–E04는 승인·환경 조건 전 실행하지 않는다.
 4. B06 현재 HEAD 통합 검증으로 제품 후보를 확인한다. 각 변경의 필요성, 직접 시험, 회귀, 실제 HEAD 및 Experience를 기록한다.

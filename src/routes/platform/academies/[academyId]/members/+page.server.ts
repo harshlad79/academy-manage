@@ -186,6 +186,8 @@ export const actions: Actions = {
 	},
 	createInvite: async ({ request, locals, params, url }) => {
 		ensurePlatformSuperAdmin(locals);
+		if (isSqliteSimulationMode())
+			return fail(403, { error: 'SQLite 시뮬레이션에서 플랫폼 초대는 지원하지 않습니다.' });
 		const academyId = parseAcademyIdParam(params.academyId);
 		if (!academyId) return fail(400, { error: '잘못된 학원 ID입니다.' });
 		const fd = await request.formData();
@@ -199,6 +201,8 @@ export const actions: Actions = {
 	},
 	resendInvite: async ({ request, locals, params, url }) => {
 		ensurePlatformSuperAdmin(locals);
+		if (isSqliteSimulationMode())
+			return fail(403, { error: 'SQLite 시뮬레이션에서 플랫폼 초대는 지원하지 않습니다.' });
 		const academyId = parseAcademyIdParam(params.academyId);
 		if (!academyId) return fail(400, { error: '잘못된 학원 ID입니다.' });
 		const fd = await request.formData();
@@ -211,6 +215,8 @@ export const actions: Actions = {
 	},
 	revokeInvite: async ({ request, locals, params }) => {
 		ensurePlatformSuperAdmin(locals);
+		if (isSqliteSimulationMode())
+			return fail(403, { error: 'SQLite 시뮬레이션에서 플랫폼 초대는 지원하지 않습니다.' });
 		const academyId = parseAcademyIdParam(params.academyId);
 		if (!academyId) return fail(400, { error: '잘못된 학원 ID입니다.' });
 		const fd = await request.formData();
