@@ -66,7 +66,7 @@
 | P35 §8                      | 출결 일시·상태·사유·담당 범위·수정 감사               | A    | routes/attendance, sqlite-attendance-scope, attendance-audit; 6ab0448.                                                                                                                                                                                               |
 | P36 §8                      | 보강 등록·삭제 및 담당 반, 서울 날짜                  | A    | routes/makeups, sqlite-makeup-scope, 33f17ef, 61ec6d4, 023c27c.                                                                                                                                                                                                      |
 | P37 §8 및 2026-05-11 결정   | 보강 수정·감사 로그·캘린더                            | F    | 결정 로그에서 MVP 제외. 출결 감사와 구별.                                                                                                                                                                                                                            |
-| P38 §9                      | 관계 및 학원 귀속 데이터 모델                         | A    | SQLite membership, parent_student_links, attendance/makeup의 enrollment 경유 귀속, 범위 시험. B02 R11 및 B03 R12 완료; B04 R13 확정 범위 완료; D10 및 C02 잔여.                                                                                                      |
+| P38 §9                      | 관계 및 학원 귀속 데이터 모델                         | A    | SQLite membership, parent_student_links, attendance/makeup의 enrollment 경유 귀속, 범위 시험. B02 R11 및 B03 R12 완료; B04 R13 확정 범위 완료; C02 R17 완료; D10 보류.                                                                                               |
 | P39 §10                     | 실제 제품 페이지·라우팅                               | A    | /students, /teachers, /courses, /enrollments, /attendance, /makeups, /payments, /reports, /communications, /leads, /p, /settings/academy, /settings/members, /platform 및 문의/신청. PRD의 경로 예시는 별도 alias 요구로 취급하지 않음. 직접 접근 경계 B07 R14 완료. |
 | P40 §11                     | 반응형 내비게이션 및 역할별 기본 UI                   | A    | Navigation.svelte, navigation-responsive.test.ts, 0d023c2, R7/R8.                                                                                                                                                                                                    |
 | P41 §11                     | 강사 담당 반 및 상위 스태프 대시보드                  | A    | simulationTeacherDashboard, simulationDashboard; sqlite-teacher-dashboard; R7/R8.                                                                                                                                                                                    |
@@ -91,7 +91,7 @@
 | S05 플랫폼·Lead §3                    | 학원별 공개 상담 신청 및 내부 목록·등록                         | A    | 057967e, b8a04a5; sqlite-lead-scope.                                                                                 |
 | S06 플랫폼·Lead §3                    | 상담 상태·상세·메모·종료 사유                                   | A    | 9c80271, 25f5336, dddecb0; sqlite-lead-detail, sqlite-lead-scope.                                                    |
 | S07 플랫폼·Lead §3                    | 학생 전환 및 최초 수강일                                        | A    | 77924be, ab80347; sqlite-lead-convert, sqlite-lead-enrollment.                                                       |
-| S08 플랫폼·Lead §3.2                  | 직접 등록 스태프 createdByUserId                                | C    | SQLite schema/insert 누락, Mongo 기존 등록은 actor 저장. C02.                                                        |
+| S08 플랫폼·Lead §3.2                  | 직접 등록 스태프 createdByUserId                                | A    | C02 R17 검증된 staff 등록자 저장 및 기존/web null 보존 완료.                                                         |
 | S09 플랫폼·Lead §§3.2,6               | 선택적 담당자 및 같은 전화번호 최근 표시                        | D    | assignedToUserId 선택 계약; 동일 번호 자동 병합 제외. 최근순 목록 존재, 별도 동일 번호 표시의 의미 결정 D08.         |
 | S10 초대 이메일/SMS §§6–7             | 로컬 메타데이터 생성                                            | A    | P15와 동일. 실제 수락·재발송/철회 전체 흐름 완료 아님.                                                               |
 | S11 초대 이메일/SMS §§6–7             | 플랫폼/학생 화면 초대 기록·철회 경로                            | D    | 플랫폼 목록 빈 초대 배열, SQLite 전용 경로 미구현; 학생 초대 명시 차단. D07. Mongo 전이 방지 B08 R15 완료; D07 보류. |
@@ -190,13 +190,14 @@
 - 증거: 기준 red 4ac378c6-0119-48ea-85c2-0f68804ace36, 집중 green a0670e36-d1b9-4610-b15b-12f70bc91e09, 회귀 47f0dcdc-3901-4876-9155-6a0180a5f218, 최초 정적 실패 36a67385-8f1f-45d1-a13f-1010f060c8ae, 교정 후 회귀 dbb18644-dd37-46a3-b0d5-6d3bfc4fb537, 최종 정적 493d17bc-62c1-42f5-b863-484586fcfffb. Experience 1161b3e6-aac4-4523-a190-00f22687987f, ff93fc78-d31d-4779-ab55-a3f3c2ffa097, ec6778f5-e4c9-44b0-9d73-79153e3d92bb, 33d1e8d9-c779-4552-b3c5-b87df5c22678, 0e2decea-4c5d-4c75-a261-98a9b942fd64, 81d1423b-b396-4230-bf80-ba31752eb7cd.
 - C01 종료, P22 기존 범위 A. 실제 브라우저/전체 제품 시험 미실행(기존 Svelte 카드 서버 렌더링 확인). 신규 권한·외부 연동·push·merge·배포·운영 변경 없음.
 
-### C02 (P1) 상담 직접 등록자의 provenance
+### C02 (P1) 상담 직접 등록자의 provenance — R17 완료
 
-- 근거: 플랫폼·Lead §3.2 createdByUserId(staff 입력 시), 기존 Mongo create의 actor 기록.
-- 소스: sqlite.ts의 leads schema, simulationCreateLead, routes/leads/+page.server.ts. 기존 SQLite insert에는 실제 등록자 필드가 없다.
-- 부족: 기존 승인 스태프가 직접 등록할 때 검증된 actor의 ID 저장. 기존 레코드 등록자 추측 금지; 공개 신청의 actor 기록을 억지로 만들지 않는다.
-- 검증: 새 staff 행의 실제 actor, web 행 null, 기존 행 보존, 위조 actor/타 학원/권한 철회, 기존 상담 상태·메모·전환·최초 수강일 회귀.
-- 선행조건: additive migration, 기존 계약 재사용. 선택적 담당자 배정 D08과 독립.
+- 근거: docs/superpowers/specs/2026-05-28-platform-and-academy-leads-design.md §3.2의 선택적 createdByUserId(staff 입력 시), MongoDB Lead 모델 및 createStaffLead의 인증된 사용자 ID 저장. 담당자 배정 assignedToUserId(D08)와 구별. 기준 HEAD: 00dfce79eeb22bf237969f790a6617eee5594486.
+- 재현: 기존 SQLite leads 테이블과 staff INSERT에 등록자 필드가 없었다. 구버전 격리 fixture의 초기 외래키 참조 설정 오류를 교정한 후 기준 시험 7건 중 6건 실패, 기존 위조 입력/타 학원/권한 차단 시험 1건 통과. 실패에는 이전 등록 시험의 중단으로 후속 행이 없는 경우도 포함된다.
+- 구현: src/lib/simulation/sqlite.ts의 신규 leads 스키마에 nullable TEXT created_by_user_id 추가. 기존 PRAGMA table_info 방식으로 컬럼이 없을 때만 ALTER TABLE ADD COLUMN 실행. 기존 행 UPDATE/추정/소급 생성 없음. 기존 simulationCreateLead의 BEGIN IMMEDIATE, selectedLeadStaff 영속 권한 검증 및 INSERT에 검증된 actor.id를 바인딩한다. 공개 신청 INSERT는 그대로 두어 null을 유지한다. 기존 서버 폼 허용 목록, 권한, MongoDB 경로, 조회 projection, UI, 상태/메모/전환/수강 처리 변경 없음.
+- 검증: 신규 sqlite-lead-creator.test.ts 7건 포함 관련 14개 파일 87/87 PASS. 구버전 staff/web 행의 모든 기존 값 보존 및 null 컬럼, 관리자/행정과 별도 학원의 검증된 등록자 저장, 공개 신청 null, 위조 등록자/담당자/학원 입력 거부, 타 학원/누락 선택/고아 사용자/미허용 역할/권한 철회 차단. 기존 등록자 권한 철회 후 역사 기록 보존. AFTER INSERT RAISE(FAIL) 시험에서 전체 쓰기 롤백 및 다음 정상 요청 성공. 다른 스태프의 메모·상태·학생 전환·최초/추가 수강 처리 이후 최초 등록자 불변, 최초 수강일 유지. 기존 Lead 조회/등록/상태/메모/전환/최초 수강일, C01 소통 통계, 공지/설정, 학원 전환/체험 만료/RBAC 관련 회귀 통과. 신규 fixture MongoDB 경로 mock 호출 0. npm run check 오류/경고 0, 변경 TS ESLint·Prettier 및 git diff --check PASS.
+- 증거: 초기 fixture 실패 47cc37a2-9685-4cb2-8abd-7f51eca0dc88, 기준 red 1b0486ef-0ddd-4eaf-a132-7521dec8facc, 집중 green 134798f2-0319-4ff0-9927-ab6b4787e277, 최종 회귀 b383de6d-ca22-4423-9d04-b31365a63f0a, 최종 정적 95cb7fe5-aa0d-42a6-8ee9-9b8ca168773a. Experience 10d13f69-b892-4cce-8537-5007d5763d67, 0595b81f-4e29-47d2-9563-c484a38ff114, 6714b073-1e97-45d8-a2d7-b19a134e1aa6, d401712d-71ca-4e08-84f8-7362c38755de, e2920ca6-42ed-41cd-9c22-09ae70ba6f7e.
+- C02 종료, S08 A. P38의 기존 관계/귀속 범위 A 유지, D10 보류. D08 담당자 배정은 별개 보류. 전체 제품 시험/실제 브라우저 시험 미실행. 신규 감사 프레임워크/UI/권한/외부 연동, push, merge, 배포 및 운영 변경 없음.
 
 ### C03 (P1) 서울 시간대 표시
 
@@ -263,7 +264,7 @@ D 항목의 확정되지 않은 세부 계약은 이 문서에서 설계하지 �
 ## 9. 다음 실행 순서 및 종료 기준
 
 1. B01은 R10, B02는 R11, B03은 R12 완료. B04 R13 확정 범위 수정 완료, D10 결정 보류. B07은 R14, B08은 R15 완료. 기존 권한/학원 격리 및 SQLite 경계를 보존한다.
-2. C01은 R16 완료. C02, C03을 각각 하나의 논리적 기능 단위로 처리한다. B05는 만료 안내 경계에 한해 보완한다.
+2. C01은 R16, C02는 R17 완료. C03을 하나의 논리적 기능 단위로 처리한다. B05는 만료 안내 경계에 한해 보완한다.
 3. D01–D10은 사용자 결정 전 구현하지 않으며, E01–E04는 승인·환경 조건 전 실행하지 않는다.
 4. B06 현재 HEAD 통합 검증으로 제품 후보를 확인한다. 각 변경의 필요성, 직접 시험, 회귀, 실제 HEAD 및 Experience를 기록한다.
 5. 이 원장은 감사의 산출물이지 모든 기능을 승인한 새 PRD가 아니다. 별도 계약 필요 항목은 결정 전 보류한다. 현재 제품 출시 완료 판정도 아니다.

@@ -255,7 +255,8 @@ function getDatabase(): DatabaseSync {
 			created_at TEXT NOT NULL,
 			converted_at TEXT,
 			enrolled_at TEXT,
-			close_reason TEXT
+			close_reason TEXT,
+			created_by_user_id TEXT
 		);
 		CREATE TABLE IF NOT EXISTS deposits (
 			id TEXT PRIMARY KEY,
@@ -338,6 +339,14 @@ function getDatabase(): DatabaseSync {
 			.some((column) => column.name === 'close_reason')
 	)
 		database.exec('ALTER TABLE leads ADD COLUMN close_reason TEXT');
+	// Historical and public applications have no verified staff creator.
+	if (
+		!database
+			.prepare('PRAGMA table_info(leads)')
+			.all()
+			.some((column) => column.name === 'created_by_user_id')
+	)
+		database.exec('ALTER TABLE leads ADD COLUMN created_by_user_id TEXT');
 	try {
 		migrateLocalInviteRoles(database);
 	} catch (err) {
@@ -2268,7 +2277,7 @@ export function simulationCreateLead(
 			return 'invalid';
 		}
 		db.prepare(
-			'INSERT INTO leads (id, academy_id, student_name, guardian_name, phone, memo, source, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
+			'INSERT INTO leads (id, academy_id, student_name, guardian_name, phone, memo, source, status, created_at, created_by_user_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
 		).run(
 			`lead-${randomUUID()}`,
 			actor.academyId,
@@ -2278,7 +2287,8 @@ export function simulationCreateLead(
 			memo || null,
 			'staff',
 			'new',
-			new Date().toISOString()
+			new Date().toISOString(),
+			actor.id
 		);
 		db.exec('COMMIT');
 		return 'ok';
