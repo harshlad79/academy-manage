@@ -58,6 +58,7 @@ export const load: PageServerLoad = async ({ locals }) => {
 			});
 			return stats ? { ...emptyStats, ...stats, sqliteTeacherDashboard: true } : emptyStats;
 		}
+		if (!locals.simulationAcademyId) return emptyStats;
 		const actor = simulationUser(locals.user?.id ?? '', locals.simulationAcademyId);
 		if (
 			!actor ||

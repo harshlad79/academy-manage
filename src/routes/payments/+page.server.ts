@@ -191,8 +191,10 @@ export const load: PageServerLoad = async ({ url, locals }) => {
 	ensureFinanceAccess(locals);
 	const statusFilter = url.searchParams.get('status')?.trim() ?? '';
 	if (isSqliteSimulationMode()) {
+		if (!locals.simulationAcademyId) error(403, '수납 권한이 없습니다.');
 		const actor = simulationFinanceActor(locals.user?.id ?? '', locals.simulationAcademyId);
-		if (!actor) error(403, '수납 권한이 없습니다.');
+		if (!actor || actor.role !== locals.academyMembership?.role)
+			error(403, '수납 권한이 없습니다.');
 		const simulation = simulationPaymentsData(statusFilter, actor.academyId);
 		const stubRows = stubTransactionsForPreviewMonth().map((t) => ({
 			externalId: t.externalId,

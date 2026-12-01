@@ -2474,7 +2474,7 @@ export function simulationPaymentsData(statusFilter = '', academyId = 'academy-d
 		.all(academyId) as Array<{ id: string; label: string }>;
 	const rows = db
 		.prepare(
-			`SELECT i.id, i.amount_krw AS amountKrw, i.status, (${deletableInvoice}) AS canDelete, i.student_id AS studentId, s.name AS studentName, c.name AS courseName, i.description, i.due_date AS dueDate, CASE WHEN i.status = 'paid' THEN totals.lastPaidAt ELSE NULL END AS paidAt, COALESCE(totals.received,0) AS receivedKrw, CASE WHEN i.status = 'paid' THEN 0 ELSE MAX(0,i.amount_krw - COALESCE(totals.received,0)) END AS remainingKrw FROM invoices i JOIN students s ON s.id = i.student_id AND s.academy_id = i.academy_id LEFT JOIN enrollments e ON e.id = i.enrollment_id AND e.academy_id = i.academy_id LEFT JOIN courses c ON c.id = e.course_id AND c.academy_id = i.academy_id LEFT JOIN (SELECT academy_id, invoice_id, SUM(amount_krw) AS received, MAX(paid_at) AS lastPaidAt FROM payments GROUP BY academy_id,invoice_id) totals ON totals.academy_id = i.academy_id AND totals.invoice_id = i.id WHERE i.academy_id = ? AND (? = '' OR i.status = ?) ORDER BY i.id DESC`
+			`SELECT i.id, i.amount_krw AS amountKrw, i.status, (${deletableInvoice}) AS canDelete, i.student_id AS studentId, s.name AS studentName, c.name AS courseName, i.description, i.due_date AS dueDate, CASE WHEN i.status = 'paid' THEN totals.lastPaidAt ELSE NULL END AS paidAt, COALESCE(totals.received,0) AS receivedKrw, CASE WHEN i.status = 'paid' THEN 0 ELSE MAX(0,i.amount_krw - COALESCE(totals.received,0)) END AS remainingKrw FROM invoices i JOIN students s ON s.id = i.student_id AND s.academy_id = i.academy_id LEFT JOIN enrollments e ON e.id = i.enrollment_id AND e.academy_id = i.academy_id AND e.student_id = i.student_id LEFT JOIN courses c ON c.id = e.course_id AND c.academy_id = i.academy_id LEFT JOIN (SELECT academy_id, invoice_id, SUM(amount_krw) AS received, MAX(paid_at) AS lastPaidAt FROM payments GROUP BY academy_id,invoice_id) totals ON totals.academy_id = i.academy_id AND totals.invoice_id = i.id WHERE i.academy_id = ? AND (? = '' OR i.status = ?) ORDER BY i.id DESC`
 		)
 		.all(academyId, statusFilter, statusFilter) as Array<{
 		id: string;
@@ -2512,7 +2512,7 @@ export function simulationPaymentsData(statusFilter = '', academyId = 'academy-d
 			FROM payments p
 			JOIN invoices i ON i.id=p.invoice_id AND i.academy_id=p.academy_id
 			JOIN students s ON s.id=i.student_id AND s.academy_id=i.academy_id
-			LEFT JOIN enrollments e ON e.id=i.enrollment_id AND e.academy_id=i.academy_id
+			LEFT JOIN enrollments e ON e.id=i.enrollment_id AND e.academy_id=i.academy_id AND e.student_id=i.student_id
 			LEFT JOIN courses c ON c.id=e.course_id AND c.academy_id=i.academy_id
 			LEFT JOIN deposit_matches m ON m.payment_id=p.id AND m.invoice_id=i.id
 				AND m.academy_id=p.academy_id AND m.matched_by_user_id=p.recorded_by_user_id

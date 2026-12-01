@@ -85,6 +85,7 @@ function locals(actorId: string | null, spoof = false): App.Locals {
 				}
 			: null,
 		session: null,
+		simulationAcademyId: actor?.academyId ?? null,
 		academyMembership: spoof
 			? { role: 'academy_admin', linkedTeacherId: null }
 			: actor

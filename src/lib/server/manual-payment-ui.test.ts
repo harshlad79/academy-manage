@@ -60,6 +60,7 @@ function locals(id: string): App.Locals {
 			updatedAt: new Date(0)
 		},
 		session: null,
+		simulationAcademyId: actor?.academyId ?? null,
 		academyMembership: { role: actor.role, linkedTeacherId: actor.linkedTeacherId }
 	};
 }
