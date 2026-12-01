@@ -60,9 +60,15 @@ async function mutateSimulationMember(
 }
 
 export const load: PageServerLoad = async ({ params, locals, url }) => {
-	ensurePlatformSuperAdmin(locals);
+	const membership = ensurePlatformSuperAdmin(locals);
 	if (isSqliteSimulationMode()) {
-		const data = simulationAcademyMembersData(params.academyId);
+		const data = simulationAcademyMembersData(
+			locals.user!.id,
+			locals.simulationAcademyId,
+			membership.role,
+			params.academyId
+		);
+		if (data === null) error(403, '플랫폼 멤버 조회 권한이 없습니다.');
 		if (!data) error(404, '학원을 찾을 수 없습니다.');
 		return data;
 	}

@@ -67,7 +67,7 @@ export const load: LayoutServerLoad = async ({ locals, url }) => {
 		locals.simulationAcademyId
 	)
 		links.push(NAV_LINK_SQLITE_ACADEMY_SETTINGS);
-	if (limitedSimulation && path === '/')
+	if (limitedSimulation && path === '/' && membership?.role !== 'parent')
 		return {
 			user: locals.user,
 			academyRole: membership?.role ?? null,

@@ -3552,39 +3552,52 @@ export function simulationCreateDeposit(
 	}
 }
 
-export function simulationAcademyMembersData(academyIdHex: string) {
+export function simulationAcademyMembersData(
+	userId: string,
+	selected: string | null | undefined,
+	expectedRole: SimulationRole,
+	academyIdHex: string
+) {
+	if (selected !== 'academy-demo' || expectedRole !== 'super_admin' || !userId) return null;
 	ensureSimulationSeed();
 	const db = getDatabase();
-	const academy = db
-		.prepare('SELECT name, status FROM academies WHERE id = ?')
-		.get(academyIdHex) as { name: string; status: string } | undefined;
-	if (!academy) return null;
-	return {
-		academyIdHex,
-		academyName: academy.name,
-		academyStatus: academy.status,
-		notice: null as string | null,
-		noticeMessage: null as string | null,
-		inviteRows: [],
-		inviteRoles: ['academy_admin', 'office', 'teacher', 'parent'] as const,
-		inviteAcceptOrigin: 'http://localhost:5173',
-		teacherOptions: db
-			.prepare('SELECT id, name, subject FROM teachers WHERE academy_id = ? ORDER BY name')
-			.all(academyIdHex) as Array<{ id: string; name: string; subject: string | null }>,
-		rows: db
-			.prepare(
-				`SELECT m.user_id AS userId, m.role, m.linked_teacher_id AS linkedTeacherId,
-			t.name AS linkedTeacherName FROM memberships m LEFT JOIN teachers t
-			ON t.id = m.linked_teacher_id AND t.academy_id = m.academy_id
-			WHERE m.academy_id = ? ORDER BY m.user_id`
-			)
-			.all(academyIdHex) as Array<{
-			userId: string;
-			role: string;
-			linkedTeacherId: string | null;
-			linkedTeacherName: string | null;
-		}>
-	};
+	db.exec('BEGIN');
+	try {
+		const actor = selectedSimulationMembership(userId, selected);
+		if (!actor || actor.role !== 'super_admin') return null;
+		const academy = db
+			.prepare('SELECT name, status FROM academies WHERE id = ?')
+			.get(academyIdHex) as { name: string; status: string } | undefined;
+		if (!academy) return undefined;
+		return {
+			academyIdHex,
+			academyName: academy.name,
+			academyStatus: academy.status,
+			notice: null as string | null,
+			noticeMessage: null as string | null,
+			inviteRows: [],
+			inviteRoles: ['academy_admin', 'office', 'teacher', 'parent'] as const,
+			inviteAcceptOrigin: 'http://localhost:5173',
+			teacherOptions: db
+				.prepare('SELECT id, name, subject FROM teachers WHERE academy_id = ? ORDER BY name')
+				.all(academyIdHex) as Array<{ id: string; name: string; subject: string | null }>,
+			rows: db
+				.prepare(
+					`SELECT m.user_id AS userId, m.role, m.linked_teacher_id AS linkedTeacherId,
+				t.name AS linkedTeacherName FROM memberships m LEFT JOIN teachers t
+				ON t.id = m.linked_teacher_id AND t.academy_id = m.academy_id
+				WHERE m.academy_id = ? ORDER BY m.user_id`
+				)
+				.all(academyIdHex) as Array<{
+				userId: string;
+				role: string;
+				linkedTeacherId: string | null;
+				linkedTeacherName: string | null;
+			}>
+		};
+	} finally {
+		db.exec('ROLLBACK');
+	}
 }
 
 const portalPaymentScope = `WITH linked AS (
@@ -3979,39 +3992,51 @@ export function simulationSaveAcademyCommunicationsSettings(
 	}
 }
 
-export function simulationAcademiesData() {
+export function simulationAcademiesData(
+	userId: string,
+	selected: string | null | undefined,
+	expectedRole: SimulationRole
+) {
+	if (selected !== 'academy-demo' || expectedRole !== 'super_admin' || !userId) return null;
 	ensureSimulationSeed();
 	const db = getDatabase();
-	const academies = db
-		.prepare(
-			`SELECT a.id, a.name, a.status, a.trial_ends_at AS trialEndsAt,
-			COALESCE(f.billing_auto_import, 1) AS billingAutoImport,
-			COALESCE(f.parent_portal_enabled, 1) AS parentPortalEnabled,
-			COALESCE(f.communications_enabled, 1) AS communicationsEnabled
-			FROM academies a LEFT JOIN academy_flags f ON f.academy_id = a.id ORDER BY a.name`
-		)
-		.all() as Array<{
-		id: string;
-		name: string;
-		status: string;
-		trialEndsAt: string | null;
-		billingAutoImport: number;
-		parentPortalEnabled: number;
-		communicationsEnabled: number;
-	}>;
-	return {
-		defaultAcademyIdHex: 'academy-demo',
-		rows: academies.map((academy) => ({
-			id: academy.id,
-			name: academy.name,
-			status: academy.status,
-			trialEndsAt: academy.trialEndsAt,
-			billingAutoImport: Boolean(academy.billingAutoImport),
-			parentPortalEnabled: Boolean(academy.parentPortalEnabled),
-			communicationsEnabled: Boolean(academy.communicationsEnabled)
-		})),
-		dbError: null as string | null
-	};
+	db.exec('BEGIN');
+	try {
+		const actor = selectedSimulationMembership(userId, selected);
+		if (!actor || actor.role !== 'super_admin') return null;
+		const academies = db
+			.prepare(
+				`SELECT a.id, a.name, a.status, a.trial_ends_at AS trialEndsAt,
+				COALESCE(f.billing_auto_import, 1) AS billingAutoImport,
+				COALESCE(f.parent_portal_enabled, 1) AS parentPortalEnabled,
+				COALESCE(f.communications_enabled, 1) AS communicationsEnabled
+				FROM academies a LEFT JOIN academy_flags f ON f.academy_id = a.id ORDER BY a.name`
+			)
+			.all() as Array<{
+			id: string;
+			name: string;
+			status: string;
+			trialEndsAt: string | null;
+			billingAutoImport: number;
+			parentPortalEnabled: number;
+			communicationsEnabled: number;
+		}>;
+		return {
+			defaultAcademyIdHex: 'academy-demo',
+			rows: academies.map((academy) => ({
+				id: academy.id,
+				name: academy.name,
+				status: academy.status,
+				trialEndsAt: academy.trialEndsAt,
+				billingAutoImport: Boolean(academy.billingAutoImport),
+				parentPortalEnabled: Boolean(academy.parentPortalEnabled),
+				communicationsEnabled: Boolean(academy.communicationsEnabled)
+			})),
+			dbError: null as string | null
+		};
+	} finally {
+		db.exec('ROLLBACK');
+	}
 }
 
 function insertSimulationAcademy(

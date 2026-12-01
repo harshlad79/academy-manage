@@ -1,4 +1,4 @@
-import { fail, redirect } from '@sveltejs/kit';
+import { error, fail, redirect } from '@sveltejs/kit';
 import { Types } from 'mongoose';
 import { isOidHex } from '$lib/server/active-academy';
 import connectDB from '$lib/server/db';
@@ -19,9 +19,17 @@ import {
 const MAX_ACADEMY_NAME = 120;
 
 export const load: PageServerLoad = async ({ locals }) => {
-	ensurePlatformSuperAdmin(locals);
+	const membership = ensurePlatformSuperAdmin(locals);
 	const defaultAcademyIdHex = getDefaultAcademyId().toHexString();
-	if (isSqliteSimulationMode()) return simulationAcademiesData();
+	if (isSqliteSimulationMode()) {
+		const data = simulationAcademiesData(
+			locals.user!.id,
+			locals.simulationAcademyId,
+			membership.role
+		);
+		if (!data) error(403, '플랫폼 학원 조회 권한이 없습니다.');
+		return data;
+	}
 
 	try {
 		await connectDB();

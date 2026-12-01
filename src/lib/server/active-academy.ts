@@ -262,7 +262,7 @@ export function simulationRouteAllowed(
 	if (!academyId || !role) return false;
 	if (route === '/p' || route === '/p/settings' || route === '/p/receipt/[id]')
 		return role === 'parent';
-	if (route === '/platform/inquiries')
+	if (route === '/platform' || route?.startsWith('/platform/'))
 		return academyId === 'academy-demo' && role === 'super_admin';
 	if (route === '/settings/academy') return role === 'academy_admin';
 	if (route === '/settings/members')

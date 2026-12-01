@@ -24,7 +24,7 @@ test('new academy member view reflects its own name, state and memberships', () 
 		)
 	).toBe('ok');
 	const academy = sim
-		.simulationAcademiesData()
+		.simulationAcademiesData('superadmin', 'academy-demo', 'super_admin')!
 		.rows.find((r) => r.name === 'Platform verification')!;
 	expect(
 		sim.simulationUpdateAcademyStatus(
@@ -35,7 +35,12 @@ test('new academy member view reflects its own name, state and memberships', () 
 			'inactive'
 		)
 	).toBe('ok');
-	const data = sim.simulationAcademyMembersData(academy.id)!;
+	const data = sim.simulationAcademyMembersData(
+		'superadmin',
+		'academy-demo',
+		'super_admin',
+		academy.id
+	)!;
 	expect(data.academyName).toBe('Platform verification');
 	expect(data.academyStatus).toBe('inactive');
 	expect(data.rows.map((r) => r.userId)).toEqual(['superadmin']);
@@ -44,7 +49,7 @@ test('new academy member view reflects its own name, state and memberships', () 
 
 test('saving flags survives reload without reactivating an inactive academy', () => {
 	const academy = sim
-		.simulationAcademiesData()
+		.simulationAcademiesData('superadmin', 'academy-demo', 'super_admin')!
 		.rows.find((r) => r.name === 'Platform verification')!;
 	expect(
 		sim.simulationUpdateAcademyFlags(
@@ -57,7 +62,11 @@ test('saving flags survives reload without reactivating an inactive academy', ()
 			false
 		)
 	).toBe('ok');
-	expect(sim.simulationAcademiesData().rows.find((r) => r.id === academy.id)).toMatchObject({
+	expect(
+		sim
+			.simulationAcademiesData('superadmin', 'academy-demo', 'super_admin')!
+			.rows.find((r) => r.id === academy.id)
+	).toMatchObject({
 		status: 'inactive',
 		billingAutoImport: false,
 		parentPortalEnabled: true,
@@ -78,7 +87,7 @@ test('saving flags survives reload without reactivating an inactive academy', ()
 
 test('member mutations stay within the selected academy and protect its last superadmin', () => {
 	const academy = sim
-		.simulationAcademiesData()
+		.simulationAcademiesData('superadmin', 'academy-demo', 'super_admin')!
 		.rows.find((r) => r.name === 'Platform verification')!;
 	expect(
 		sim.simulationMutateMember(
@@ -92,12 +101,15 @@ test('member mutations stay within the selected academy and protect its last sup
 			''
 		)
 	).toBeNull();
-	expect(sim.simulationAcademyMembersData(academy.id)!.rows.map((r) => r.userId)).toContain(
-		'testuser'
-	);
 	expect(
-		sim.simulationAcademyMembersData('academy-demo')!.rows.find((r) => r.userId === 'testuser')
-			?.role
+		sim
+			.simulationAcademyMembersData('superadmin', 'academy-demo', 'super_admin', academy.id)!
+			.rows.map((r) => r.userId)
+	).toContain('testuser');
+	expect(
+		sim
+			.simulationAcademyMembersData('superadmin', 'academy-demo', 'super_admin', 'academy-demo')!
+			.rows.find((r) => r.userId === 'testuser')?.role
 	).toBe('academy_admin');
 	expect(
 		sim.simulationMutateMember(
@@ -147,7 +159,9 @@ test('member mutations stay within the selected academy and protect its last sup
 			''
 		)
 	).toBeNull();
-	expect(sim.simulationAcademyMembersData(academy.id)!.rows.map((r) => r.userId)).toEqual([
-		'superadmin'
-	]);
+	expect(
+		sim
+			.simulationAcademyMembersData('superadmin', 'academy-demo', 'super_admin', academy.id)!
+			.rows.map((r) => r.userId)
+	).toEqual(['superadmin']);
 });
