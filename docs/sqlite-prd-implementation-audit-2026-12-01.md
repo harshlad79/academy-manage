@@ -50,7 +50,7 @@
 | P19 §6.4                    | 전체관리자 상태 변경/플래그/멤버 관리                 | A    | B01 R10 및 B02 R11 완료. 플랫폼 직접 접근 B07 R14 및 미지원 초대 차단 B08 R15 완료.                                                                                                                                                                                  |
 | P20 §6.4                    | 플랫폼 진입·관리 화면 역할 가드                       | A    | B07 R14 직접 접근 및 권한 철회 검증 완료.                                                                                                                                                                                                                            |
 | P21 §6.5                    | 대상별 인앱 공지 및 조회                              | A    | routes/communications, simulationCommunicationsData, routes/p; sqlite-announcements, 00ef519.                                                                                                                                                                        |
-| P22 §6.5 및 2026-05-12 결정 | 소통 화면의 운영 통계                                 | C    | SQLite loader 집계 미반환 및 localTargeting 분기에서 기존 카드 숨김. C01.                                                                                                                                                                                            |
+| P22 §6.5 및 2026-05-12 결정 | 소통 화면의 운영 통계                                 | A    | C01 R16 현재 학원 집계 및 기존 카드 렌더링 검증 완료.                                                                                                                                                                                                                |
 | P23 §6.6                    | 학원 단위 학부모 포털/소통 기능 설정                  | A    | routes/settings/academy, sqlite-academy-settings, sqlite-communications-settings, sqlite-parent-portal, sqlite-announcements.                                                                                                                                        |
 | P24 §6.6                    | 입금 자동화 플래그의 선택 학원 적용                   | A    | SQLite preview/stage/confirm, sqlite-deposit-preview. 기본값 상충 D06.                                                                                                                                                                                               |
 | P25 §6.6                    | 신규/미설정 학원 입금 자동화 기본값                   | D    | 현행 로컬 true 계약과 결정 로그 false 충돌. D06.                                                                                                                                                                                                                     |
@@ -180,13 +180,15 @@
 - 실행 증거: 기준 red 2aa53e0c-0292-455c-a8e9-81215a27d44e, 최초 수정 후 시험 순서 비교 실패 e29e5fe1-0673-4b64-929c-65e011b9b3bb, 교정 후 집중 green 37f7f145-fe57-4291-8aac-c28dc8f66171, 최종 회귀 c43931d1-1071-4d53-8864-23837b483a3a, 정적 b1fcaf99-5c26-4a08-9027-05a691911e1c. Experience 92ffbf63-d92b-44e6-9039-119c5647479b, 78d3883f-2011-4d30-8053-e2db122ab874, e782166d-d025-4c7b-8320-127eabf72e2e, 671a2651-1073-4277-897e-873017e9ee5e, c8674d4d-d858-4b45-ac06-b800613df9a3.
 - B08 종료. P19 기존 범위 A 유지, S11과 P17의 미확정 초대 계약 D04/D07 및 외부 연동 E01/E03 보류 유지. 토큰 발행·신원 변경·발송·멤버십 부여·실제 외부 호출·MongoDB 경로 변경·push·merge·배포·운영 변경 없음. 전체 제품 시험·실제 브라우저 시험은 미실행.
 
-### C01 (P1) SQLite 소통 통계
+### C01 (P1) SQLite 소통 통계 — R16 완료
 
-- 근거: PRD §§6.5,11, 결정 로그 2026-05-12 소통 통계 및 후속 Lead 카드.
-- 소스: simulationCommunicationsData, src/routes/communications/+page.server.ts 및 +page.svelte. Mongo loader에 부모 연결/계정/학생 및 Lead 상태 카운트가 있으나 SQLite 반환에 해당 카운트가 없고 기존 카드가 !data.localTargeting에서만 표시된다.
-- 부족: 현재 학원에 한정된 기존 카드의 실제 집계 연결. 공지 발행/타게팅 자체는 완료, 재작성 금지.
-- 검증: 두 학원, 빈 데이터, 실제 등록·전환·연결 건수, 비정상/철회된 관계, 기능 플래그 OFF, 기존 admin/office 접근 범위 및 공지 회귀; 민감 연락처 노출 금지.
-- 선행조건: 현행 소통 권한 및 집계 의미 유지. 새 통계 프레임워크나 역할 추가 없음.
+- 근거: PRD §§6.5,11, docs/inferred-decisions-log.md 2026-05-12 소통 통계 확장(학부모 연결·계정·학생) 및 현행 MongoDB communications loader의 Lead 상태별 집계. 기준 HEAD: b09884d13a23a85fa4280e97c0b273b48029e8de.
+- 재현: 기존 SQLite loader는 집계값을 반환받지 못해 기본값 0을 유지했고, 기존 네 통계 카드가 localTargeting 조건으로 숨겨졌다. 신규 기준 시험 6건 중 5건 실패, 기존 권한 차단 1건 통과.
+- 구현: 기존 simulationCommunicationsData의 권한 확인 및 읽기 트랜잭션 안에 단일 집계 쿼리 추가. 선택 학원에 속하는 유효한 학부모-자녀 연결 건수(같은 학원 학생/parent 멤버십/실재 사용자), 실재 사용자 parent 멤버십 건수(미연결 포함), 학생 건수 및 Lead의 new/waitlisted/converted 상태별 건수 반환. 비정상/타 학원/고아 부모 관계는 연결 및 계정 카운트에 포함하지 않는다. Lead는 MongoDB와 같은 현재 학원 레코드 상태 기준으로 집계하며, 과거 converted 레코드의 자녀 관계가 불완전하더라도 전환 상태 자체는 세고 수강과 혼동하지 않는다. 다른 학원의 학생 데이터는 조회하지 않는다. 기능 플래그 OFF는 집계 쿼리를 건너뛰고 6개 값 0을 반환한다.
+- 기존 loader의 spread가 새 집계 값을 그대로 전달하므로 src/routes/communications/+page.server.ts는 수정하지 않았다. 기존 +page.svelte 통계 카드의 불필요한 !localTargeting 외부 조건만 제거. 기존 권한·플래그·카드/내비 조건·공지 발행/대상 지정/삭제·학부모 조회·MongoDB 경로 유지. 새 통계 프레임워크·중복 UI·민감 연락처 반환 없음.
+- 검증: 신규 sqlite-communications-stats.test.ts 7건 포함 관련 14개 파일 85/85 PASS. 두 학원의 상이한 수치, 별도 빈 학원, admin/office 동일 범위, 비정상 링크·고아 parent 계정, 전환 상태와 수강 분리, 기존 Lead 전환 함수의 실제 학생 생성/대기 감소/전환 증가, 실제 부모 역할 철회 및 관계 제거, actor 철회/위조/선택 누락, 기능 플래그 OFF, 다른 학원 불변, 서버 렌더링의 기존 카드·대상 선택 및 민감 연락처 비노출을 확인했다. 기존 공지 타게팅/학부모 조회/설정/상담/학원 전환/만료/RBAC 회귀 통과. 신규 시험 MongoDB 경로 mock 호출 0. 최초 정적 검사의 신규 fixture 요청 타입 오류 1건만 교정 후 전체 관련 재시험 통과. npm run check 오류/경고 0, 변경 TS/Svelte ESLint·Prettier 및 git diff --check PASS.
+- 증거: 기준 red 4ac378c6-0119-48ea-85c2-0f68804ace36, 집중 green a0670e36-d1b9-4610-b15b-12f70bc91e09, 회귀 47f0dcdc-3901-4876-9155-6a0180a5f218, 최초 정적 실패 36a67385-8f1f-45d1-a13f-1010f060c8ae, 교정 후 회귀 dbb18644-dd37-46a3-b0d5-6d3bfc4fb537, 최종 정적 493d17bc-62c1-42f5-b863-484586fcfffb. Experience 1161b3e6-aac4-4523-a190-00f22687987f, ff93fc78-d31d-4779-ab55-a3f3c2ffa097, ec6778f5-e4c9-44b0-9d73-79153e3d92bb, 33d1e8d9-c779-4552-b3c5-b87df5c22678, 0e2decea-4c5d-4c75-a261-98a9b942fd64, 81d1423b-b396-4230-bf80-ba31752eb7cd.
+- C01 종료, P22 기존 범위 A. 실제 브라우저/전체 제품 시험 미실행(기존 Svelte 카드 서버 렌더링 확인). 신규 권한·외부 연동·push·merge·배포·운영 변경 없음.
 
 ### C02 (P1) 상담 직접 등록자의 provenance
 
@@ -261,7 +263,7 @@ D 항목의 확정되지 않은 세부 계약은 이 문서에서 설계하지 �
 ## 9. 다음 실행 순서 및 종료 기준
 
 1. B01은 R10, B02는 R11, B03은 R12 완료. B04 R13 확정 범위 수정 완료, D10 결정 보류. B07은 R14, B08은 R15 완료. 기존 권한/학원 격리 및 SQLite 경계를 보존한다.
-2. C01, C02, C03을 각각 하나의 논리적 기능 단위로 처리한다. B05는 만료 안내 경계에 한해 보완한다.
+2. C01은 R16 완료. C02, C03을 각각 하나의 논리적 기능 단위로 처리한다. B05는 만료 안내 경계에 한해 보완한다.
 3. D01–D10은 사용자 결정 전 구현하지 않으며, E01–E04는 승인·환경 조건 전 실행하지 않는다.
 4. B06 현재 HEAD 통합 검증으로 제품 후보를 확인한다. 각 변경의 필요성, 직접 시험, 회귀, 실제 HEAD 및 Experience를 기록한다.
 5. 이 원장은 감사의 산출물이지 모든 기능을 승인한 새 PRD가 아니다. 별도 계약 필요 항목은 결정 전 보류한다. 현재 제품 출시 완료 판정도 아니다.

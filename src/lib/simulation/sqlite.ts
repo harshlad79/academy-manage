@@ -1417,6 +1417,38 @@ export function simulationCommunicationsData(scope: AnnouncementScope) {
 	try {
 		if (!communicationsMember(scope)) return null;
 		const enabled = communicationsFlag(db, scope.academyId);
+		const stats = enabled
+			? (db
+					.prepare(
+						`SELECT
+						(SELECT COUNT(*) FROM parent_student_links l
+						 JOIN students s ON s.id=l.student_id AND s.academy_id=l.academy_id
+						 JOIN memberships m ON m.user_id=l.parent_user_id AND m.academy_id=l.academy_id AND m.role='parent'
+						 JOIN users u ON u.id=m.user_id WHERE l.academy_id=?) AS parentStudentLinkCount,
+						(SELECT COUNT(*) FROM memberships m JOIN users u ON u.id=m.user_id
+						 WHERE m.academy_id=? AND m.role='parent') AS parentMembershipCount,
+						(SELECT COUNT(*) FROM students WHERE academy_id=?) AS studentCount,
+						COUNT(CASE WHEN status='new' THEN 1 END) AS leadNewCount,
+						COUNT(CASE WHEN status='waitlisted' THEN 1 END) AS leadWaitlistedCount,
+						COUNT(CASE WHEN status='converted' THEN 1 END) AS leadConvertedCount
+						FROM leads WHERE academy_id=?`
+					)
+					.get(scope.academyId, scope.academyId, scope.academyId, scope.academyId) as {
+					parentStudentLinkCount: number;
+					parentMembershipCount: number;
+					studentCount: number;
+					leadNewCount: number;
+					leadWaitlistedCount: number;
+					leadConvertedCount: number;
+				})
+			: {
+					parentStudentLinkCount: 0,
+					parentMembershipCount: 0,
+					studentCount: 0,
+					leadNewCount: 0,
+					leadWaitlistedCount: 0,
+					leadConvertedCount: 0
+				};
 		const targetOptions = enabled ? announcementOptions(db, scope.academyId) : [];
 		const announcements = enabled
 			? (db
@@ -1436,6 +1468,7 @@ export function simulationCommunicationsData(scope: AnnouncementScope) {
 				}[])
 			: [];
 		return {
+			...stats,
 			communicationsEnabled: enabled,
 			canManageCommunications: enabled,
 			scopeVersion: announcementScopeVersion(scope),
