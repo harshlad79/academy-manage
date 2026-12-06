@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { enhance } from '$app/forms';
 	import { resolve } from '$app/paths';
+	import { formatSeoulDateTime } from '$lib/date-seoul';
 	import type { PageData } from './$types';
 
 	type FormFlash = { error?: string; success?: boolean; studentId?: string };
@@ -35,11 +36,6 @@
 			case 'closed':
 				return 'bg-gray-200 text-gray-800';
 		}
-	}
-
-	function formatDateTime(iso: string | null): string {
-		if (!iso) return '—';
-		return iso.slice(0, 19).replace('T', ' ');
 	}
 
 	let copyNotice = $state<string | null>(null);
@@ -230,7 +226,7 @@
 					{#each data.leads as row (row.id)}
 						<tr>
 							<td class="px-4 py-2 align-top text-xs text-gray-600">
-								<time datetime={row.createdAt}>{formatDateTime(row.createdAt)}</time>
+								<time datetime={row.createdAt}>{formatSeoulDateTime(row.createdAt)}</time>
 							</td>
 							<td class="px-4 py-2 align-top">
 								<p class="font-medium text-gray-900">{row.studentName}</p>
@@ -252,7 +248,7 @@
 								{/if}
 								{#if row.convertedAt}
 									<p class="mt-1 text-[11px] text-gray-500">
-										전환 {formatDateTime(row.convertedAt)}
+										전환 {formatSeoulDateTime(row.convertedAt)}
 									</p>
 								{/if}
 							</td>
@@ -260,7 +256,7 @@
 								<td class="px-4 py-2 align-top text-xs">
 									{#if row.enrolledAt}
 										<span class="text-emerald-800"
-											>수강 등록 · {formatDateTime(row.enrolledAt)}</span
+											>수강 등록 · {formatSeoulDateTime(row.enrolledAt)}</span
 										>
 									{:else if data.localRegistrationOnly && 'enrollmentDateUnknown' in row && row.enrollmentDateUnknown}
 										<span>수강 등록일 미확인</span>

@@ -32,7 +32,7 @@
 | P01 §1                      | 다중 학원 및 로컬 데이터 영속화                       | A    | simulation-mode.ts, sqlite.ts, active-academy.ts; sqlite-academy-switch 및 각 scope 시험.                                                                                                                                                                            |
 | P02 §2                      | SvelteKit/TypeScript/DB 제품 구조                     | A    | 기존 라우트·SQLite 분기, package.json; 현재 타입 검사 통과. MongoDB/Better Auth 운영 전환은 E01.                                                                                                                                                                     |
 | P03 §3                      | 서울 기준 일자, 원화 수납·정산                        | A    | src/lib/server/date-seoul.ts, 수납/출결/보강/정산; date-seoul, manual-payment, sqlite-attendance-scope, sqlite-makeup-scope.                                                                                                                                         |
-| P04 §3                      | 모든 사용자 표시 시각의 서울 시간 준수                | C    | 상담 목록/상세와 문의 목록 ISO 문자열 절단이 UTC 표시에 해당. C03.                                                                                                                                                                                                   |
+| P04 §3                      | 모든 사용자 표시 시각의 서울 시간 준수                | C    | C03 상담 목록/상세와 문의 목록의 ISO 절단 교정 완료. 다른 화면의 해당 여부는 미검증.                                                                                                                                                                                 |
 | P05 §§4–5                   | 로컬 고정 역할 인증·세션·학원 연결                    | A    | src/lib/server/auth.ts, hooks.server.ts, active-academy.ts; auth, rbac, sqlite-academy-switch.                                                                                                                                                                       |
 | P06 §§4–5                   | 실제 인증, 소셜 제공자, 로그인/약관 연결              | E    | auth.ts, auth-social.ts, terms-gate.ts, routes/auth/sign-in 및 auth/accept-terms; SQLite 강제 mock. E01; 약관 내용 D09.                                                                                                                                              |
 | P07 §§6.1–6.2               | 역할·멤버십·학원 전환                                 | A    | active-academy.ts, rbac.ts, hooks.server.ts, Navigation.svelte; sqlite-academy-switch, rbac, active-academy. 구체적인 플랫폼 예외 B01(R10 완료)/B02(R11 완료)/B07(R14 완료).                                                                                         |
@@ -206,6 +206,10 @@
 - 부족: 기존 날짜 도우미 또는 서울 시간 포매터를 사용한 표시. UTC 저장 자체는 유지.
 - 검증: UTC 15:00 전후의 서울 날짜 변경, 월/연 경계, null/잘못된 입력, 기존 상담·문의 리스트/상세 표시. 다른 화면의 문제까지 확인한 것으로 일반화하지 않는다.
 - 선행조건: PRD 기존 서울 시간 기준. 데이터 변경·스케줄러 추가 없음.
+- 구현: 세 화면 표시부에 공통 `formatSeoulDateTime`을 연결했다. 기존 서울 달력 포매터·검증을 브라우저 안전 모듈로 옮겨 기존 서버 경로에서 재노출한다. UTC 저장·전송과 원본 `<time datetime>` 값, 별도 UTC 라벨이 붙은 문의 처리·초대 만료, 날짜 전용 값은 변경하지 않았다. 의존성 추가 없음.
+- 검증: 집중 Vitest는 UTC/America/Los_Angeles/Asia/Seoul에서 각각 16/16 통과. 실제 Node 및 격리 Chromium에서 12개 입력을 세 시간대로 교차 실행하여 모두 통과. 상담·문의 관련 11개 시험 파일 110/110 통과. Svelte 검사 오류·경고 0 및 변경 파일 ESLint 통과. 운영 데이터가 포함된 화면 시험은 하지 않았다.
+- 실행 증거: 집중/정적 f336a8f2-2f15-442e-9da0-7e58d3e603cb, Node 538b307f-e3bf-41e2-afcd-7441e5ab19a3, Chromium 15d05798-6dc2-4f41-a7ce-06f2f2732e6b, 회귀 39d146b5-755b-4993-9c92-df578a9e0309. C03 구현 완료 범위는 세 화면에 한정하며 P04 전체 화면 포괄 판정은 하지 않는다.
+- 전체 단위 시험: 74개 파일 553/553 통과 (858fdb6f-8343-4022-8d0d-10dd6a684b88).
 
 ## 6. 사용자 결정 원장 — 구현 착수 전 승인 필요
 
@@ -264,7 +268,7 @@ D 항목의 확정되지 않은 세부 계약은 이 문서에서 설계하지 �
 ## 9. 다음 실행 순서 및 종료 기준
 
 1. B01은 R10, B02는 R11, B03은 R12 완료. B04 R13 확정 범위 수정 완료, D10 결정 보류. B07은 R14, B08은 R15 완료. 기존 권한/학원 격리 및 SQLite 경계를 보존한다.
-2. C01은 R16, C02는 R17 완료. C03을 하나의 논리적 기능 단위로 처리한다. B05는 만료 안내 경계에 한해 보완한다.
+2. C01은 R16, C02는 R17 완료. C03은 로컬에서 구현 및 회귀 시험 완료. B05는 만료 안내 경계에 한해 보완한다.
 3. D01–D10은 사용자 결정 전 구현하지 않으며, E01–E04는 승인·환경 조건 전 실행하지 않는다.
 4. B06 현재 HEAD 통합 검증으로 제품 후보를 확인한다. 각 변경의 필요성, 직접 시험, 회귀, 실제 HEAD 및 Experience를 기록한다.
 5. 이 원장은 감사의 산출물이지 모든 기능을 승인한 새 PRD가 아니다. 별도 계약 필요 항목은 결정 전 보류한다. 현재 제품 출시 완료 판정도 아니다.

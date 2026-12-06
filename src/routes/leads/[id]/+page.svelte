@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { enhance } from '$app/forms';
 	import { resolve } from '$app/paths';
+	import { formatSeoulDateTime } from '$lib/date-seoul';
 	import type { PageData } from './$types';
 
 	type FormFlash = { error?: string; success?: boolean };
@@ -19,11 +20,6 @@
 		web: '웹 신청',
 		staff: '직접 입력'
 	};
-
-	function formatDateTime(iso: string | null): string {
-		if (!iso) return '—';
-		return iso.slice(0, 19).replace('T', ' ');
-	}
 </script>
 
 <section class="max-w-2xl">
@@ -90,13 +86,13 @@
 						</p>
 						{#if data.lead.convertedAt}
 							<p class="mt-1 text-[11px] text-gray-500">
-								전환 {formatDateTime(data.lead.convertedAt)}
+								전환 {formatSeoulDateTime(data.lead.convertedAt)}
 							</p>
 						{/if}
 						{#if data.lead.status === 'converted'}
 							{#if data.lead.enrolledAt}
 								<p class="mt-1 text-[11px] text-emerald-800">
-									수강 등록 · {formatDateTime(data.lead.enrolledAt)}
+									수강 등록 · {formatSeoulDateTime(data.lead.enrolledAt)}
 								</p>
 							{:else if data.localStatusOnly && 'enrollmentDateUnknown' in data.lead && data.lead.enrollmentDateUnknown}
 								<p>수강 등록일 미확인</p>
@@ -119,7 +115,7 @@
 					<p class="mt-1">
 						<span class="font-medium">접수:</span>
 						<span class="ml-1">
-							<time datetime={data.lead.createdAt}>{formatDateTime(data.lead.createdAt)}</time>
+							<time datetime={data.lead.createdAt}>{formatSeoulDateTime(data.lead.createdAt)}</time>
 						</span>
 					</p>
 					{#if data.lead.memo}

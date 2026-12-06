@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
+	import { formatSeoulDateTime } from '$lib/date-seoul';
 	import type { PageData } from './$types';
 
 	type FormFlash = { error?: string };
@@ -116,7 +117,7 @@
 				{#each data.rows as row (row.id)}
 					<tr class={expandedId === row.id ? 'bg-gray-50/80' : ''}>
 						<td class="px-4 py-2 align-top text-xs text-gray-600">
-							<time datetime={row.createdAt}>{row.createdAt.slice(0, 19).replace('T', ' ')}</time>
+							<time datetime={row.createdAt}>{formatSeoulDateTime(row.createdAt)}</time>
 						</td>
 						<td class="px-4 py-2 align-top">
 							<p class="font-medium text-gray-900">{row.academyName}</p>
