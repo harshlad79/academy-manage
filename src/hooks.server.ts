@@ -8,7 +8,7 @@ import {
 	resolveActiveAcademyContext,
 	simulationRouteAllowed
 } from '$lib/server/active-academy';
-import { simulationExpiredStaffRole } from '$lib/simulation/sqlite';
+import { simulationExpiredStaffContext } from '$lib/simulation/sqlite';
 import { isTrialExpiredRedirectExcluded } from '$lib/server/academy-trial';
 import { needsTermsAcceptance, shouldSkipTermsGate } from '$lib/server/terms-gate';
 import { error, redirect, type Handle } from '@sveltejs/kit';
@@ -69,19 +69,18 @@ export const handle: Handle = async ({ event, resolve }) => {
 		event.locals.user = bundle.user;
 		event.locals.session = bundle.session;
 		await attachAcademyMembership(event);
-		// Expired staff are excluded from the working membership context.
-		// Identify only the persisted, explicitly selected expired membership for the notice.
+		// An expired membership is notice-only, never the working academy context.
 		if (isSqliteSimulationMode() && !event.locals.academyMembership && event.locals.user) {
-			const selected = event.cookies.get(ACTIVE_ACADEMY_COOKIE);
-			const expiredRole = selected
-				? simulationExpiredStaffRole(event.locals.user.id, selected)
-				: null;
-			if (selected && expiredRole) {
+			const expired = simulationExpiredStaffContext(
+				event.locals.user.id,
+				event.cookies.get(ACTIVE_ACADEMY_COOKIE)
+			);
+			if (expired) {
 				const read = ['GET', 'HEAD'].includes(event.request.method);
 				if (event.route.id === '/trial-expired' && event.url.pathname === '/trial-expired' && read)
 					return resolve(event);
 				if (
-					simulationRouteAllowed(selected, expiredRole, event.route.id) &&
+					simulationRouteAllowed(expired.academyId, expired.role, event.route.id) &&
 					!isTrialExpiredRedirectExcluded(event.url.pathname) &&
 					!(
 						event.route.id === '/' &&

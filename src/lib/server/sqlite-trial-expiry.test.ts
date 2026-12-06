@@ -77,7 +77,7 @@ function snapshot() {
 }
 async function request(
 	role: (typeof roles)[number],
-	academy: string,
+	academy: string | undefined,
 	route: string,
 	method = 'GET',
 	search = ''
@@ -181,6 +181,55 @@ describe('SQLite expired trial staff request boundary', () => {
 		}
 		expect(snapshot()).toEqual(before);
 	});
+	it('notifies a cookie-less expired-only staff member without restoring any academy context', async () => {
+		db.prepare("DELETE FROM memberships WHERE user_id='r3-office' AND academy_id<>?").run(expired);
+		try {
+			const before = snapshot();
+			for (const route of ['/', '/attendance', '/leads']) {
+				for (const method of ['GET', 'HEAD', 'POST']) {
+					const r = await request('office', undefined, route, method);
+					await expect(r.run()).rejects.toMatchObject(
+						method === 'POST' ? { status: 403 } : { status: 303, location: '/trial-expired' }
+					);
+					expect(r.resolve).not.toHaveBeenCalled();
+					expect(r.locals.academyMembership).toBeNull();
+					expect(r.locals.simulationAcademyId).toBeNull();
+				}
+			}
+			const notice = await request('office', undefined, '/trial-expired');
+			expect((await notice.run()).status).toBe(200);
+			expect(notice.locals.academyMembership).toBeNull();
+			const forgedSelection = await request('office', 'nonmember-fixture', '/attendance');
+			await expect(forgedSelection.run()).rejects.toMatchObject({ status: 403 });
+			expect(snapshot()).toEqual(before);
+			db.prepare("UPDATE academies SET status='inactive' WHERE id=?").run(expired);
+			const inactive = await request('office', undefined, '/attendance');
+			await expect(inactive.run()).rejects.toMatchObject({ status: 403 });
+		} finally {
+			db.prepare("UPDATE academies SET status='trial' WHERE id=?").run(expired);
+			for (const academy of [future, 'academy-demo'])
+				db.prepare(
+					"INSERT INTO memberships(user_id,academy_id,role) VALUES ('r3-office',?,'office')"
+				).run(academy);
+		}
+	});
+
+	it('does not replace a valid resolved membership or parent/super-admin exceptions', async () => {
+		const before = snapshot();
+		for (const [role, route, expected] of [
+			['office', '/attendance', 'office'],
+			['teacher', '/attendance', 'teacher'],
+			['parent', '/p', 'parent'],
+			['super_admin', '/platform', 'super_admin']
+		] as const) {
+			const r = await request(role, undefined, route);
+			expect((await r.run()).status).toBe(200);
+			expect(r.locals.academyMembership?.role).toBe(expected);
+			expect(r.locals.simulationAcademyId).toBe('academy-demo');
+		}
+		expect(snapshot()).toEqual(before);
+	});
+
 	it('restores work access when the linked academy becomes active, without deleting data', async () => {
 		const before = snapshot();
 		db.prepare("UPDATE academies SET status='active',trial_ends_at=NULL WHERE id=?").run(expired);
